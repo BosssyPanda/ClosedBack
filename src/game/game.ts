@@ -251,9 +251,10 @@ export class Game {
     const tileOk = (t: unknown) => Number.isInteger(t) && (t as number) >= 0 && (t as number) < this.map.size;
     if ('tile' in intent && !tileOk(intent.tile)) return;
     if ('ratio' in intent && !(Number.isFinite(intent.ratio))) return;
-    if (intent.type === 'attack' && intent.unit !== undefined && !(intent.unit in UNITS)) return;
-    if (intent.type === 'build' && !(intent.building in p.counts)) return;
-    if (intent.type === 'research' && !(intent.item in RESEARCH)) return;
+    // Own keys only: names like 'toString' or 'constructor' are "in" every object.
+    if (intent.type === 'attack' && intent.unit !== undefined && !Object.hasOwn(UNITS, intent.unit)) return;
+    if (intent.type === 'build' && !Object.hasOwn(p.counts, intent.building)) return;
+    if (intent.type === 'research' && !Object.hasOwn(RESEARCH, intent.item)) return;
     switch (intent.type) {
       case 'spawn': return this.spawnHuman(p, intent.tile);
       case 'attack': return this.startAttack(playerId, intent.tile, intent.ratio, intent.unit ?? 'infantry');
@@ -605,7 +606,7 @@ export class Game {
     const p = this.players[playerId];
     if (this.phase === 'spawn' || !p?.alive) return;
     if (!this.map.isLand(tile) || this.owner[tile] !== playerId) { p.toast = 'Builders could not reach that spot.'; return; }
-    if (!(type in p.counts)) return;
+    if (!Object.hasOwn(p.counts, type)) return;
     if (ONE_ONLY.includes(type) && p.counts[type] > 0) { p.toast = `We already have ${type === 'stables' ? 'stables' : 'a workshop'}. One is enough.`; return; }
     const cost = buildingCost(type, p.counts[type]);
     if (p.gold < cost) { p.toast = `Not enough gold (${Math.ceil(cost)} needed).`; return; }

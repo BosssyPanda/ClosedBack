@@ -134,17 +134,20 @@ async function start(): Promise<void> {
   solo.send({ type: 'start', seed: Math.floor(Math.random() * 1e9), speed: location.hash === '#fast' ? 5 : 1, map: mapId });
 }
 
-/** Shows the match screen, fed by a connection: the solo worker or the multiplayer server (which names the map). */
+/**
+ * Shows the match screen, fed by a connection: the solo worker or the multiplayer server (which names the map).
+ * Waits for the first map to finish loading, because a reload mid-match rejoins before boot is done.
+ */
 async function beginMatch(c: Connection, id: string): Promise<void> {
+  await booted;
   if (id !== mapId) await prepareMap(id);
   conn = c;
   conn.onMessage(onMessage);
   $('start').hidden = true;
-  for (const id of ['topbar', 'cards', 'bottom', 'minibox', 'legend']) $(id).hidden = false;
+  for (const el of ['topbar', 'cards', 'bottom', 'minibox', 'legend']) $(el).hidden = false;
   renderUnits();
   showBanner(spawnHint(), 0, true);
 }
-initLobby(beginMatch);
 
 function onMessage(msg: ServerMessage): void {
   if (msg.type === 'init') { state.init(msg); return; }
@@ -620,4 +623,5 @@ function esc(s: string): string {
   return s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 }
 
-boot();
+const booted = boot();
+initLobby((c, id) => { void beginMatch(c, id); });
