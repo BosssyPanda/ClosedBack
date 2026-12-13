@@ -5,7 +5,7 @@
 //
 // The test player clicks like a person would with the game's screen: one click per action, every
 // few seconds, the default 20% slider ("casual") or 35% ("steady"), cities when it can afford one,
-// the medieval era when it opens. It never answers a march at once and never reads hidden state:
+// the medieval era as soon as it can pay for it. It never answers a march at once and never reads hidden state:
 // it decides from its own news (Knowledge) and the troops a person sees for rivals they watch live.
 import { describe, it, expect } from 'vitest';
 import { writeFileSync } from 'node:fs';
@@ -21,6 +21,8 @@ const SEEDS = Number(process.env.PERSON_SEEDS ?? 4);
 const FIRST = Number(process.env.PERSON_FIRST ?? 1);
 const LIMIT_MIN = Number(process.env.PERSON_MINUTES ?? 40);
 const STYLE = process.env.PERSON_STYLE ?? 'casual';
+/** PERSON_RUSH=1: buys no city before the medieval era (saves every coin for it). */
+const RUSH = !!process.env.PERSON_RUSH;
 
 const PROFILE = STYLE === 'steady' ? { every: 20, ratio: 0.35, minShare: 0.35 } : { every: 30, ratio: 0.2, minShare: 0.25 };
 
@@ -41,9 +43,9 @@ function massSizes(map: GameMap): Map<number, number> {
 function play(g: Game, me: Player): void {
   const k = g.knowledge.get(me.id)!;
   const map = g.map;
-  // Gold first: a city when affordable, the medieval era when it opens.
+  // Gold first: the medieval era as soon as it can pay for it, else a city when affordable.
   const minute = g.tick / TICKS_PER_SECOND / 60;
-  if (me.era === 0 && !me.research && minute >= (RESEARCH.medieval.after ?? 0) && me.gold >= RESEARCH.medieval.gold) {
+  if (me.era === 0 && !me.research && me.gold >= RESEARCH.medieval.gold) {
     g.handle(me.id, { type: 'research', item: 'medieval' });
     return;
   }
@@ -64,7 +66,7 @@ function play(g: Game, me: Player): void {
       });
     }
   }
-  if (me.gold >= g.costs(me).city && own.length > 60) {
+  if (me.gold >= g.costs(me).city && own.length > 60 && !(RUSH && me.era === 0)) {
     const spot = own[(g.tick * 7919) % own.length];
     if (![...k.buildings.keys()].some((b) => map.dist(b, spot) < BUILDING_GAP + 2)) {
       g.handle(me.id, { type: 'build', tile: spot, building: 'city' });
@@ -125,9 +127,11 @@ describe.runIf(process.env.PERSON)(`a person on ${MAP}, ${LEVEL}`, () => {
       const me = g.players[g.humanId];
       const limit = LIMIT_MIN * 60 * TICKS_PER_SECOND;
       const marks: string[] = [];
+      const eraAt = new Map<number, number>();
       while (g.phase !== 'ended' && g.tick < limit) {
         g.step();
         if (g.tick % PROFILE.every === 0 && me.alive) play(g, me);
+        if (g.tick % 10 === 0) for (const p of g.players) if (p && p.kind !== 'tribe' && p.era >= 1 && !eraAt.has(p.id)) eraAt.set(p.id, g.tick / 600);
         if (g.tick % (2 * 60 * TICKS_PER_SECOND) === 0) {
           const lead = g.players.filter((p) => p && p.alive && p.kind !== 'tribe').sort((a, b) => b.tiles - a.tiles)[0];
           marks.push(`${g.tick / 600}m you ${((me.tiles / map.playableTiles) * 100).toFixed(0)}% (${Math.round(me.troops / 1000)}k) lead ${lead.name} ${((lead.tiles / map.playableTiles) * 100).toFixed(0)}%`);
@@ -136,7 +140,9 @@ describe.runIf(process.env.PERSON)(`a person on ${MAP}, ${LEVEL}`, () => {
       const won = g.result?.winner === me.id;
       if (won) { wins++; times.push(g.tick / 600); }
       const end = !g.result ? `nobody at 80% by ${LIMIT_MIN} min` : won ? `YOU WON at ${(g.tick / 600).toFixed(1)} min` : `${g.players[g.result.winner].name} won (${g.result.reason}) at ${(g.tick / 600).toFixed(1)} min`;
-      out.push(`seed ${seed}: ${end} | ${marks.join(' | ')} | ports ${me.counts.port}`);
+      const others = g.players.filter((p) => p && p.kind === 'country' && p.id !== me.id).map((p) => eraAt.get(p.id) ?? Infinity).sort((a, b) => a - b);
+      const fmt = (m: number | undefined) => (m === undefined || !isFinite(m) ? 'never' : m.toFixed(1));
+      out.push(`seed ${seed}: ${end} | medieval: you ${fmt(eraAt.get(me.id))}, countries first ${fmt(others[0])} median ${fmt(others[Math.floor(others.length / 2)])} (${others.filter(isFinite).length}/${others.length}) | ${marks.join(' | ')} | ports ${me.counts.port}`);
     }
     times.sort((a, b) => a - b);
     out.push(`wins ${wins}/${SEEDS}${times.length ? `, median win at ${times[Math.floor(times.length / 2)].toFixed(1)} min` : ''}`);

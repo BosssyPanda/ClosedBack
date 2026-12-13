@@ -212,19 +212,15 @@ describe('troop types', () => {
 });
 
 describe('research', () => {
-  it('gold buys the medieval era after a wait, with stronger troops and signal towers', () => {
+  it('gold buys the medieval era whenever a player can afford it, with stronger troops and signal towers', () => {
     const { g, me } = solo(6);
     grow(g, me);
     me.gold = 1e6;
     g.handle(HUMAN, { type: 'research', item: 'castles' });
     expect(me.research).toBeNull(); // medieval upgrades need the medieval era
-    // The era opens mid-match (minute 5 with OpenFront's pace, done around minute 6).
-    g.handle(HUMAN, { type: 'research', item: 'medieval' });
-    expect(me.research).toBeNull();
-    expect(me.toast).toMatch(/minute 5/);
-    expect(RESEARCH.medieval.after! * 60 + RESEARCH.medieval.seconds).toBeGreaterThanOrEqual(5 * 60);
-    expect(RESEARCH.medieval.after! * 60 + RESEARCH.medieval.seconds).toBeLessThanOrEqual(7 * 60);
-    g.tick = RESEARCH.medieval.after! * 600; // skip ahead to when the era opens
+    // No fixed minute (Cindy, 13 Dec): the era opens as soon as it is paid for, even in minute one.
+    expect(RESEARCH.medieval.after).toBeUndefined();
+    expect(g.tick).toBeLessThan(60 * 10);
     g.handle(HUMAN, { type: 'research', item: 'medieval' });
     expect(me.research?.item).toBe('medieval');
     expect(1e6 - me.gold).toBe(RESEARCH.medieval.gold);

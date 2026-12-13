@@ -129,11 +129,18 @@ const UPGRADE_ORDER: Record<string, ResearchId[]> = {
   'counter-charge': ['walls', 'iron', 'relays', 'castles', 'longbows', 'pigeons'],
 };
 
+/**
+ * The medieval era opens whenever a realm can pay for it (Cindy, 13 Dec). A country starts saving
+ * for it once its first bought city stands and it holds some land: from then on it buys nothing
+ * that would delay the era.
+ */
+export function savingForEra(p: Player): boolean {
+  return p.era === 0 && !p.research && p.tiles > 260 && p.counts.city >= 2;
+}
+
 function research(g: Game, p: Player, gen: General): void {
   if (p.research) return;
-  const minute = g.tick / TICKS_PER_SECOND / 60;
-  const eraOpen = minute >= (RESEARCH.medieval.after ?? 0);
-  if (p.era === 0 && eraOpen && p.tiles > 300 && p.gold >= RESEARCH.medieval.gold + 20_000) {
+  if (p.era === 0 && p.tiles > 300 && p.gold >= RESEARCH.medieval.gold) {
     g.handle(p.id, { type: 'research', item: 'medieval' });
     return;
   }
@@ -141,8 +148,7 @@ function research(g: Game, p: Player, gen: General): void {
   for (const item of UPGRADE_ORDER[gen.signature]) {
     const r = RESEARCH[item];
     if (p.done.has(item) || r.era > p.era) continue;
-    // Save up for the medieval era once it is near.
-    const reserve = p.era === 0 && minute > (RESEARCH.medieval.after ?? 0) - 1.5 && p.tiles > 260 ? RESEARCH.medieval.gold : 30_000;
+    const reserve = savingForEra(p) ? RESEARCH.medieval.gold : 30_000;
     if (p.gold >= r.gold + reserve) g.handle(p.id, { type: 'research', item });
     return;
   }
@@ -171,10 +177,8 @@ function tryBuild(g: Game, p: Player, type: BuildingType, tile: number): boolean
 function build(g: Game, p: Player, k: Knowledge, s: Survey, gen: General): void {
   const map = g.map;
   const costs = g.costs(p);
-  // Save up for the medieval era in the last minute and a half before it opens.
-  const minute = g.tick / TICKS_PER_SECOND / 60;
-  const opens = RESEARCH.medieval.after ?? 0;
-  if (p.era === 0 && !p.research && p.tiles > 260 && minute >= opens - 1.5 && p.gold < RESEARCH.medieval.gold + 20_000) return;
+  // Saving for the medieval era: nothing else until it is paid for.
+  if (savingForEra(p) && p.gold < RESEARCH.medieval.gold) return;
   const ratio = p.troops / g.cap(p);
   const countries = [...s.enemies].filter(([id]) => g.players[id].kind !== 'tribe');
   const interior = s.own.filter((t) => k.live[t]);

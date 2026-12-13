@@ -256,15 +256,16 @@ export const SCOUT_LINGER_TICKS = 150; // how long they watch once there
 export const SCOUT_SIGHT_EVERY = 5; // ticks between sight updates while riding
 
 /** Research: one button to reach the medieval era, and three upgrades per era. One at a time. */
-/** after: the match minute from which it can be started. */
+/** after: an optional match minute from which it can be started (none use it now). */
 export interface ResearchStats { name: string; era: number; gold: number; seconds: number; text: string; after?: number }
 /**
- * Technology comes late. Cindy (13 Dec 2026) first wanted the medieval era around minute 10, when
- * matches ran 20-30 minutes; with OpenFront's pace a strong player wins in about 12, so the era opens
- * at minute 5 and takes a minute (asked her to confirm). Gold is OpenFront's: 1,000 a second.
+ * Technology comes late. Cindy (13 Dec 2026): a realm advances to the medieval era whenever it can
+ * pay for it, with no fixed minute. 400K gold is about 6.7 minutes of OpenFront's 1,000 a second, so
+ * nobody gets there before minute 5 or 6 without taking gold from fallen realms; on Europe Normal the
+ * test players reach it at about minute 5.5 (steady) to 7 (casual), countries at 6 to 8.
  */
 export const RESEARCH: Record<ResearchId, ResearchStats> = {
-  medieval: { name: 'Medieval era', era: 0, gold: 400_000, seconds: 60, after: 5, text: 'Knights, crossbows, trebuchets and signal towers. More gold and troops.' },
+  medieval: { name: 'Medieval era', era: 0, gold: 400_000, seconds: 60, text: 'Knights, crossbows, trebuchets and signal towers. More gold and troops.' },
   iron: { name: 'Iron weapons', era: 0, gold: 150_000, seconds: 40, text: 'Our attacks lose 20% fewer troops.' },
   relays: { name: 'Horse relays', era: 0, gold: 100_000, seconds: 40, text: 'Our riders bring news 60% faster.' },
   walls: { name: 'Stone walls', era: 0, gold: 150_000, seconds: 40, text: 'Cities and garrisons defend harder.' },
