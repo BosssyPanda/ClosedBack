@@ -2,6 +2,7 @@ import { LAND, SEA } from '../game/map';
 import type { BaseLayers } from './basemap';
 import type { Palette } from './palette';
 import type { ClientState } from './state';
+import { perfFlags, timed } from './perf';
 
 /**
  * Draws the map on the GPU, smooth at every zoom (Cindy, 13 Dec 2026: "way too pixelated").
@@ -21,7 +22,9 @@ void main() {
   gl_Position = vec4(aPos, 0.0, 1.0);
 }`;
 
-const FRAG = `#version 300 es
+const FRAG = (taps: number) => `#version 300 es
+#define TAPS ${taps}
+#define N ${taps * taps}
 precision highp float;
 precision highp int;
 
@@ -79,7 +82,10 @@ float band(float d, float width) {
 
 // Smoothing kernel over the 4x4 nearest tiles: mostly a cubic B-spline (turns tile stair-steps
 // into smooth lines), mixed with a little bilinear so single tiles and one-tile corridors still show.
+// Zoomed far out (a tile is only a few pixels) the 2x2 bilinear version looks the same and costs a
+// quarter as much (Cindy's Mac dropped to 16-25 fps on the whole World map).
 const float SHARP = 0.35;
+#if TAPS == 4
 void kernel(float t, out vec4 w, out vec4 d) {
   float u = 1.0 - t, t2 = t * t, t3 = t2 * t;
   vec4 bs = vec4(u * u * u, 3.0 * t3 - 6.0 * t2 + 4.0, -3.0 * t3 + 3.0 * t2 + 3.0 * t + 1.0, t3) / 6.0;
@@ -87,16 +93,25 @@ void kernel(float t, out vec4 w, out vec4 d) {
   w = mix(bs, vec4(0.0, 1.0 - t, t, 0.0), SHARP);
   d = mix(dbs, vec4(0.0, -1.0, 1.0, 0.0), SHARP);
 }
+#else
+void kernel(float t, out vec2 w, out vec2 d) {
+  w = vec2(1.0 - t, t);
+  d = vec2(-1.0, 1.0);
+}
+#endif
 
-/** Mist over land never seen, and the map's edge fading into the sea. */
-vec3 finish(vec3 col, vec2 p, vec2 uv) {
-  // ---- mist over land never seen
-  float fogv = 0.0;
-  for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++) {
-    float wt = (dx == 0 ? 2.0 : 1.0) * (dy == 0 ? 2.0 : 1.0);
-    fogv += texture(uFog, (p + vec2(float(dx), float(dy)) * 0.9) / uMapSize).r * wt;
+/** Mist over land never seen, and the map's edge fading into the sea. near = a seen/unseen edge may be close. */
+vec3 finish(vec3 col, vec2 p, vec2 uv, bool near, bool unseen) {
+  // ---- mist over land never seen (far from its edge it is all or nothing: one look is enough)
+  float fogv = unseen ? 1.0 : 0.0;
+  if (near) {
+    fogv = 0.0;
+    for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++) {
+      float wt = (dx == 0 ? 2.0 : 1.0) * (dy == 0 ? 2.0 : 1.0);
+      fogv += texture(uFog, (p + vec2(float(dx), float(dy)) * 0.9) / uMapSize).r * wt;
+    }
+    fogv /= 16.0;
   }
-  fogv /= 16.0;
   vec4 mt = texture(uMistTex, uv);
   float mistA = smoothstep(0.08, 0.7, fogv) * mt.a * 0.95;
   col = mix(col, mt.rgb, mistA);
@@ -142,23 +157,28 @@ void main() {
       vec3 lit = vec3(softLight(col.r, sh.r), softLight(col.g, sh.g), softLight(col.b, sh.b));
       col = mix(col, lit, sh.a);
     }
-    outColor = vec4(finish(col, p, uv), 1.0);
+    outColor = vec4(finish(col, p, uv, false, here.land && !here.seen), 1.0);
     return;
   }
 
-  // ---- the 16 nearest tiles and their smoothing weights (and the weights' slopes)
+  // ---- the nearest tiles (4x4, or 2x2 zoomed out) and their smoothing weights (and the weights' slopes)
   vec2 q = p - 0.5;
   vec2 i0 = floor(q);
   vec2 f = q - i0;
+#if TAPS == 4
   ivec2 c = ivec2(i0) - 1;
   vec4 kx, dkx, ky, dky;
+#else
+  ivec2 c = ivec2(i0);
+  vec2 kx, dkx, ky, dky;
+#endif
   kernel(f.x, kx, dkx);
   kernel(f.y, ky, dky);
-  int keys[16];
-  float L[16], W[16], WX[16], WY[16], FADE[16], LIVE[16];
+  int keys[N];
+  float L[N], W[N], WX[N], WY[N], FADE[N], LIVE[N];
   float den = 0.0, denx = 0.0, deny = 0.0;
-  for (int j = 0; j < 4; j++) for (int i = 0; i < 4; i++) {
-    int k = j * 4 + i;
+  for (int j = 0; j < TAPS; j++) for (int i = 0; i < TAPS; i++) {
+    int k = j * TAPS + i;
     T t = tileAt(c + ivec2(i, j));
     // Keys: the owner of seen land; unseen land counts as nobody's (the mist covers it).
     keys[k] = t.seen ? t.owner : 0;
@@ -185,20 +205,20 @@ void main() {
     // Most pixels sit inside one realm: skip the edge search there.
     int first = -1;
     bool same = true;
-    for (int k = 0; k < 16; k++) {
+    for (int k = 0; k < N; k++) {
       if (L[k] == 0.0) continue;
       if (first < 0) first = keys[k];
       else if (keys[k] != first) { same = false; break; }
     }
     if (same) { best = first; vb = 1.0; }
-    for (int k = 0; k < 16; k++) {
+    for (int k = 0; k < N; k++) {
       liveV += W[k] * L[k] * LIVE[k];
       fadeV += W[k] * L[k] * FADE[k];
       if (same || L[k] == 0.0) continue;
       int key = keys[k];
       if (key == best || key == second) continue;
       float num = 0.0, nx = 0.0, ny = 0.0;
-      for (int j = 0; j < 16; j++) {
+      for (int j = 0; j < N; j++) {
         if (keys[j] != key || L[j] == 0.0) continue;
         num += W[j]; nx += WX[j]; ny += WY[j];
       }
@@ -255,12 +275,19 @@ void main() {
   float cw = clamp(0.6 + uZoom * 0.08, 0.9, 1.8) * uDpr;
   col = mix(col, uCoast, clamp(min(landD + cw * 0.5 + 0.5, cw * 0.5 - landD + 0.5), 0.0, 1.0) * 0.9);
 
-  outColor = vec4(finish(col, p, uv), 1.0);
+  outColor = vec4(finish(col, p, uv, true, false), 1.0);
 }`;
+
+/** One compiled version of the map shader and where its settings live. */
+interface Program { prog: WebGLProgram; u: Record<string, WebGLUniformLocation | null> }
+
+/** Below this many device pixels per tile the cheaper 2x2 smoothing is used (it looks the same there). */
+const LOD_PX_PER_TILE = 3;
 
 export class MapGL {
   private gl: WebGL2RenderingContext;
-  private prog: WebGLProgram;
+  private fine: Program;
+  private coarse: Program;
   private tiles: WebGLTexture;
   private pal: WebGLTexture;
   private fog: WebGLTexture;
@@ -270,10 +297,13 @@ export class MapGL {
   private edgeA: Uint8Array;
   private edgeB: Uint8Array;
   private palData = new Uint8Array(1024 * 4);
-  private u: Record<string, WebGLUniformLocation | null> = {};
   private paletteKey = '';
   private textures: WebGLTexture[] = [];
   private buffer: WebGLBuffer | null = null;
+  private px = new Uint8Array(4);
+  /** What the last frame showed; the map is only drawn again when something here changes. */
+  private shown = '';
+  private uploads = 0;
 
   static create(canvas: HTMLCanvasElement, s: ClientState, base: BaseLayers, pal: Palette): MapGL | null {
     try {
@@ -288,24 +318,8 @@ export class MapGL {
 
   private constructor(gl: WebGL2RenderingContext, private s: ClientState, base: BaseLayers, pal: Palette) {
     this.gl = gl;
-    const prog = gl.createProgram()!;
-    for (const [type, src] of [[gl.VERTEX_SHADER, VERT], [gl.FRAGMENT_SHADER, FRAG]] as const) {
-      const sh = gl.createShader(type)!;
-      gl.shaderSource(sh, src);
-      gl.compileShader(sh);
-      if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(sh) ?? 'shader');
-      gl.attachShader(prog, sh);
-    }
-    gl.bindAttribLocation(prog, 0, 'aPos');
-    gl.linkProgram(prog);
-    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog) ?? 'link');
-    this.prog = prog;
-    gl.useProgram(prog);
-    const n = gl.getProgramParameter(prog, gl.ACTIVE_UNIFORMS) as number;
-    for (let i = 0; i < n; i++) {
-      const info = gl.getActiveUniform(prog, i)!;
-      this.u[info.name] = gl.getUniformLocation(prog, info.name);
-    }
+    this.fine = this.compile(FRAG(4));
+    this.coarse = this.compile(FRAG(2));
     const buf = gl.createBuffer();
     this.buffer = buf;
     gl.bindBuffer(gl.ARRAY_BUFFER, buf);
@@ -319,45 +333,84 @@ export class MapGL {
     this.keyData = new Int32Array(m.size);
     this.edgeA = new Uint8Array(m.size);
     this.edgeB = new Uint8Array(m.size);
-    this.tiles = this.texture(0, 'uTiles', gl.NEAREST);
+    this.tiles = this.texture(0, 'uTiles', gl.NEAREST, gl.NEAREST);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, m.width, m.height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
-    this.pal = this.texture(1, 'uPal', gl.NEAREST);
+    this.pal = this.texture(1, 'uPal', gl.NEAREST, gl.NEAREST);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, 1024, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
-    this.fog = this.texture(2, 'uFog', gl.LINEAR);
+    this.fog = this.texture(2, 'uFog', gl.LINEAR, gl.LINEAR);
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, m.width, m.height, 0, gl.RED, gl.UNSIGNED_BYTE, null);
+    // The still pictures get mipmaps: zoomed out they are shrunk, and shrinking without them shimmers and is slow.
     const images: [string, HTMLCanvasElement][] = [['uPaper', base.paper], ['uShade', base.shade], ['uSea', base.sea], ['uMistTex', base.mistTexture]];
     images.forEach(([name, img], i) => {
-      this.texture(3 + i, name, gl.LINEAR);
+      this.texture(3 + i, name, gl.LINEAR_MIPMAP_LINEAR, gl.LINEAR);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
+      gl.generateMipmap(gl.TEXTURE_2D);
     });
 
-    const f3 = (name: string, v: number[]) => gl.uniform3f(this.u[name], v[0] / 255, v[1] / 255, v[2] / 255);
-    gl.uniform2f(this.u.uMapSize, m.width, m.height);
-    gl.uniform1f(this.u.uLive, pal.live);
-    gl.uniform1f(this.u.uLiveTribe, pal.liveTribe);
-    gl.uniform1f(this.u.uStale, pal.stale);
-    gl.uniform1f(this.u.uStaleOld, pal.staleOld);
-    gl.uniform1f(this.u.uStaleLift, pal.staleLift);
-    gl.uniform1f(this.u.uBorderDarken, pal.borderDarken);
-    f3('uStaleMix', pal.staleMix);
-    f3('uGlowYou', pal.glowYou);
-    f3('uSeaDeep', pal.seaDeep);
-    f3('uCoast', pal.coast);
+    for (const pr of [this.fine, this.coarse]) {
+      gl.useProgram(pr.prog);
+      const u = pr.u;
+      const f3 = (name: string, v: number[]) => gl.uniform3f(u[name], v[0] / 255, v[1] / 255, v[2] / 255);
+      ['uTiles', 'uPal', 'uFog', 'uPaper', 'uShade', 'uSea', 'uMistTex'].forEach((name, unit) => gl.uniform1i(u[name] ?? null, unit));
+      gl.uniform2f(u.uMapSize, m.width, m.height);
+      gl.uniform1f(u.uLive, pal.live);
+      gl.uniform1f(u.uLiveTribe, pal.liveTribe);
+      gl.uniform1f(u.uStale, pal.stale);
+      gl.uniform1f(u.uStaleOld, pal.staleOld);
+      gl.uniform1f(u.uStaleLift, pal.staleLift);
+      gl.uniform1f(u.uBorderDarken, pal.borderDarken);
+      f3('uStaleMix', pal.staleMix);
+      f3('uGlowYou', pal.glowYou);
+      f3('uSeaDeep', pal.seaDeep);
+      f3('uCoast', pal.coast);
+    }
     this.upload();
+    // Draw one pixel with each version now, while the start card says the map is being drawn: the
+    // graphics driver finishes building a shader on its first use, which froze the first frames of a match.
+    for (const pr of [this.fine, this.coarse]) {
+      gl.useProgram(pr.prog);
+      gl.viewport(0, 0, 1, 1);
+      gl.uniform2f(pr.u.uCam, m.width / 2, m.height / 2);
+      gl.uniform1f(pr.u.uZoom, 1);
+      gl.uniform2f(pr.u.uView, 1, 1);
+      gl.uniform1f(pr.u.uDpr, 1);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    }
   }
 
-  private texture(unit: number, name: string, filter: number): WebGLTexture {
+  private compile(frag: string): Program {
+    const gl = this.gl;
+    const prog = gl.createProgram()!;
+    for (const [type, src] of [[gl.VERTEX_SHADER, VERT], [gl.FRAGMENT_SHADER, frag]] as const) {
+      const sh = gl.createShader(type)!;
+      gl.shaderSource(sh, src);
+      gl.compileShader(sh);
+      if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(sh) ?? 'shader');
+      gl.attachShader(prog, sh);
+    }
+    gl.bindAttribLocation(prog, 0, 'aPos');
+    gl.linkProgram(prog);
+    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog) ?? 'link');
+    const u: Program['u'] = {};
+    const n = gl.getProgramParameter(prog, gl.ACTIVE_UNIFORMS) as number;
+    for (let i = 0; i < n; i++) {
+      const info = gl.getActiveUniform(prog, i)!;
+      u[info.name] = gl.getUniformLocation(prog, info.name);
+    }
+    return { prog, u };
+  }
+
+  private texture(unit: number, _name: string, minFilter: number, magFilter: number): WebGLTexture {
     const gl = this.gl;
     const t = gl.createTexture()!;
     this.textures.push(t);
     gl.activeTexture(gl.TEXTURE0 + unit);
     gl.bindTexture(gl.TEXTURE_2D, t);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, minFilter);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, magFilter);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    gl.uniform1i(this.u[name] ?? null, unit);
     return t;
   }
 
@@ -368,53 +421,65 @@ export class MapGL {
     this.textures = [];
     if (this.buffer) gl.deleteBuffer(this.buffer);
     this.buffer = null;
-    gl.deleteProgram(this.prog);
+    gl.deleteProgram(this.fine.prog);
+    gl.deleteProgram(this.coarse.prog);
   }
 
-  /** Sends what the player knows about every tile to the GPU. Called when it changes. */
-  upload(): void {
-    const s = this.s, m = s.map, gl = this.gl, d = this.tileData, fog = this.fogData;
-    for (let t = 0; t < m.size; t++) {
+  /**
+   * Sends what the player knows to the GPU, for the rows that changed (all rows when none are given).
+   * Updating only the changed rows matters: on the World map a full update took up to 82 ms on Cindy's Mac.
+   */
+  upload(rows?: [number, number]): void {
+    const s = this.s, m = s.map, gl = this.gl, d = this.tileData, fog = this.fogData, W = m.width, H = m.height;
+    const y0 = rows ? Math.max(0, rows[0]) : 0, y1 = rows ? Math.min(H - 1, rows[1]) : H - 1;
+    if (y0 > y1) return;
+    for (let t = y0 * W, end = (y1 + 1) * W; t < end; t++) {
       const land = m.terrain[t] !== SEA ? 64 : 0;
       const playable = m.terrain[t] === LAND;
       const tm = s.time[t];
       const seen = tm >= 0 || !playable;
       const o = playable && seen ? s.owner[t] : 0;
+      // Our own land is always drawn bright, like live sight (Cindy, 13 Dec 2026). What we know stays
+      // what we know: land we lost without hearing of it still looks like ours until news comes.
+      const live = s.live[t] === 1 || (o !== 0 && o === s.you);
       const sec = seen && tm > 0 ? Math.min(65535, Math.floor(tm / 10)) : 0;
       const i = t * 4;
       d[i] = o & 255;
-      d[i + 1] = ((o >> 8) & 15) | (s.live[t] ? 16 : 0) | (seen ? 32 : 0) | land;
+      d[i + 1] = ((o >> 8) & 15) | (live ? 16 : 0) | (seen ? 32 : 0) | land;
       d[i + 2] = sec & 255;
       d[i + 3] = sec >> 8;
       fog[t] = playable && !seen ? 255 : 0;
-      this.keyData[t] = (o << 3) | (s.live[t] ? 4 : 0) | (seen ? 2 : 0) | (land ? 1 : 0);
+      this.keyData[t] = (o << 3) | (live ? 4 : 0) | (seen ? 2 : 0) | (land ? 1 : 0);
     }
-    this.markEdges();
+    // Edge flags reach three rows past the change.
+    const f0 = Math.max(0, y0 - 3), f1 = Math.min(H - 1, y1 + 3);
+    this.markEdges(y0, y1, f0, f1);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.tiles);
-    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, m.width, m.height, gl.RGBA, gl.UNSIGNED_BYTE, d);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, f0, W, f1 - f0 + 1, gl.RGBA, gl.UNSIGNED_BYTE, d, f0 * W * 4);
     gl.activeTexture(gl.TEXTURE2);
     gl.bindTexture(gl.TEXTURE_2D, this.fog);
-    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, m.width, m.height, gl.RED, gl.UNSIGNED_BYTE, fog);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, y0, W, y1 - y0 + 1, gl.RED, gl.UNSIGNED_BYTE, fog, y0 * W);
     this.uploadPalette();
+    this.uploads++;
   }
 
   /**
    * Flags (bit 128 of G) every tile with a change of realm, coast, sight or news within two tiles.
-   * The shader draws all other pixels with a cheap path: its 4x4 smoothing would find one realm there.
+   * The shader draws all other pixels with a cheap path: its smoothing would find one realm there.
+   * Keys changed in rows y0..y1, so the flags of rows f0..f1 are worked out again.
    */
-  private markEdges(): void {
+  private markEdges(y0: number, y1: number, f0: number, f1: number): void {
     const m = this.s.map, W = m.width, H = m.height, key = this.keyData, a = this.edgeA, b = this.edgeB;
-    a.fill(0);
-    for (let y = 0; y < H; y++) {
+    // a: the tile differs from a neighbour. b: a within two tiles across.
+    const a0 = Math.max(0, y0 - 1), a1 = Math.min(H - 1, y1 + 1);
+    for (let y = a0; y <= a1; y++) {
       for (let x = 0; x < W; x++) {
-        const t = y * W + x;
-        if (x + 1 < W && key[t] !== key[t + 1]) { a[t] = 1; a[t + 1] = 1; }
-        if (y + 1 < H && key[t] !== key[t + W]) { a[t] = 1; a[t + W] = 1; }
+        const t = y * W + x, k = key[t];
+        a[t] = (x > 0 && key[t - 1] !== k) || (x + 1 < W && key[t + 1] !== k) || (y > 0 && key[t - W] !== k) || (y + 1 < H && key[t + W] !== k) ? 1 : 0;
       }
     }
-    // Grow the flags by two tiles: across, then down.
-    for (let y = 0; y < H; y++) {
+    for (let y = a0; y <= a1; y++) {
       const r = y * W;
       for (let x = 0; x < W; x++) {
         let v = 0;
@@ -426,14 +491,15 @@ export class MapGL {
       }
     }
     const d = this.tileData;
-    for (let y = 0; y < H; y++) {
+    for (let y = f0; y <= f1; y++) {
       for (let x = 0; x < W; x++) {
         let v = x < 2 || y < 2 || x >= W - 2 || y >= H - 2 ? 1 : 0;
         for (let dy = -2; dy <= 2 && !v; dy++) {
           const yy = y + dy;
           if (yy >= 0 && yy < H) v = b[yy * W + x];
         }
-        if (v) d[(y * W + x) * 4 + 1] |= 128;
+        const i = (y * W + x) * 4 + 1;
+        d[i] = v ? d[i] | 128 : d[i] & 127;
       }
     }
   }
@@ -455,16 +521,27 @@ export class MapGL {
     gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 1024, 1, gl.RGBA, gl.UNSIGNED_BYTE, d);
   }
 
-  draw(cam: { x: number; y: number; zoom: number }, W: number, H: number, dpr: number): void {
+  /**
+   * Draws the map, but only when the view, the knowledge or (twice a second) the age of old news
+   * changed: a still map costs the graphics card nothing. Returns whether it drew.
+   */
+  draw(cam: { x: number; y: number; zoom: number }, W: number, H: number, dpr: number): boolean {
     const gl = this.gl;
     const cw = gl.canvas.width, ch = gl.canvas.height;
+    const now = Math.floor(this.s.smoothTick() / 5) / 2; // seconds, in half-second steps
+    const key = `${cam.x},${cam.y},${cam.zoom},${cw},${ch},${dpr},${this.uploads},${now}`;
+    if (key === this.shown) return false;
+    this.shown = key;
+    const pr = cam.zoom * dpr < LOD_PX_PER_TILE ? this.coarse : this.fine;
     gl.viewport(0, 0, cw, ch);
-    gl.useProgram(this.prog);
-    gl.uniform2f(this.u.uCam, cam.x, cam.y);
-    gl.uniform1f(this.u.uZoom, cam.zoom);
-    gl.uniform2f(this.u.uView, W, H);
-    gl.uniform1f(this.u.uDpr, dpr);
-    gl.uniform1f(this.u.uNow, this.s.smoothTick() / 10);
+    gl.useProgram(pr.prog);
+    gl.uniform2f(pr.u.uCam, cam.x, cam.y);
+    gl.uniform1f(pr.u.uZoom, cam.zoom);
+    gl.uniform2f(pr.u.uView, W, H);
+    gl.uniform1f(pr.u.uDpr, dpr);
+    gl.uniform1f(pr.u.uNow, now);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    if (perfFlags.gpu) timed('gpu', () => gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, this.px));
+    return true;
   }
 }

@@ -158,6 +158,8 @@ export interface ViewMessage {
   result?: { winner: number; youWon: boolean; keepPlaying: boolean; reason: 'share' | 'time' | 'fallen' };
   /** Tick when the match clock runs out and the biggest realm wins (absent: no time limit). */
   endTick?: number;
+  /** Rivals' troops as last seen live, with the tick they were seen (sent about once a second when known). */
+  intel?: { id: number; troops: number; tick: number }[];
 }
 
 export type ServerMessage = InitMessage | ViewMessage | { type: 'ready' };
