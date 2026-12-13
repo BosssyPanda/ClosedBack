@@ -146,7 +146,9 @@ button.on { border-color: var(--gold); color: var(--gold); }
 .stat.riders.busy .ico { animation: trot 0.9s ease-in-out infinite alternate; }
 @keyframes trot { from { transform: translateY(0); } to { transform: translateY(-2px); } }
 @media (prefers-reduced-motion: reduce) { .stat.riders.busy .ico { animation: none; } }
-@media (max-width: 1250px) { .stat.riders .sub, #topbar .brand { display: none; } }
+@media (max-width: 1250px) { .stat.riders .sub { display: none; } }
+/* The name of the game gives way to the counters on ordinary laptop widths (it overlapped the troops at 1400 px with the peace timer showing). */
+@media (max-width: 1520px) { #topbar .brand { display: none; } }
 #reports li { display: flex; gap: 9px; padding: 7px 8px; margin-top: 3px; cursor: pointer; border-radius: var(--radius); border-left: 3px solid var(--k, var(--line)); }
 #reports li:hover { background: rgba(255, 255, 255, 0.05); }
 #reports li .ico { margin-top: 2px; color: var(--k); }
@@ -197,6 +199,17 @@ button.on { border-color: var(--gold); color: var(--gold); }
 #menu .note { font-size: 13px; color: var(--sub); padding: 2px 6px; }
 
 #tip { position: fixed; pointer-events: none; background: var(--banner); color: var(--banner-text); padding: 4px 10px; border: 1px solid var(--line); border-radius: var(--radius); font-size: 14px; white-space: nowrap; }
+#tip .hint { display: block; margin-top: 2px; color: var(--sub); font-size: 13px; }
+/* The note that answers a click: rises and fades where the order was given. */
+.ping { position: fixed; z-index: 40; pointer-events: none; transform: translate(-50%, -140%); background: var(--banner); color: var(--banner-text); border: 1px solid var(--line); border-radius: var(--radius); padding: 3px 10px; font-size: 14px; font-weight: 600; white-space: nowrap; animation: ping 1.4s ease-out forwards; }
+.ping.bad { color: #f2a48a; border-color: rgba(242, 164, 138, 0.5); }
+@keyframes ping {
+  0% { opacity: 0; transform: translate(-50%, -100%); }
+  10% { opacity: 1; transform: translate(-50%, -140%); }
+  70% { opacity: 1; }
+  100% { opacity: 0; transform: translate(-50%, -220%); }
+}
+@media (prefers-reduced-motion: reduce) { .ping { animation: none; } }
 
 /* ---------------------------------------------------------------- start and end */
 /* Scrolls when its card is taller than the window (the start card with the map picker is), so the buttons stay reachable. */

@@ -368,7 +368,7 @@ function setUnit(u: UnitType): void {
   renderUnits();
   const me = state.me;
   if (me && !me.units[u]) showBanner(`${unitName(u)} need ${UNITS[u].needs === 'stables' ? 'stables' : 'a workshop'}. Click our land to build one.`, 3500);
-  else if (u === 'archers') showBanner('Archers guard our land: click near our border to post them.', 3000);
+  else if (u === 'archers') showBanner('Archers guard our land: click our land near the border to post them there.', 3000);
   else if (u === 'scouts') showBanner(`Click anywhere to send scouts there (${SCOUT_GOLD} gold).`, 3000);
 }
 
@@ -449,6 +449,65 @@ function refreshMenu(): void {
 $('menu').addEventListener('pointerdown', () => { menuPressed = true; });
 window.addEventListener('pointerup', () => { menuPressed = false; });
 
+/** The troop type a march uses: archers and scouts do not march, and a type we cannot field yet falls back to infantry. */
+function marchUnitFor(me: NonNullable<typeof state.me>): UnitType {
+  return unit === 'archers' || unit === 'scouts' || !me.units[unit] ? 'infantry' : unit;
+}
+
+/**
+ * One click gives the order (Cindy: as few clicks as possible, like OpenFront). With the troop type and
+ * share chosen at the bottom: a click on land that is not ours marches on it, scouts ride there, and
+ * archers take post on our own land. A click on our own land with any other troop type opens the
+ * build menu; right click opens the full menu anywhere.
+ */
+function quickOrder(tile: number, sx: number, sy: number): void {
+  const me = state.me;
+  if (!me || !me.alive) return;
+  closeMenu();
+  if (!map.isLand(tile)) {
+    if (map.terrain[tile] === CUT_OFF) showBanner('A far island. No crossing reaches it.', 2500);
+    return;
+  }
+  const o = state.owner[tile];
+  const seen = state.time[tile] >= 0;
+  const troops = Math.floor(me.troops * ratio);
+  if (seen && o === state.you) {
+    if (unit !== 'archers') { openMenu(tile, sx, sy); return; }
+    const post = me.posts.find((p) => map.dist(p.tile, tile) <= 3);
+    if (!post && troops < MIN_POST_TROOPS) { ping(sx, sy, `Archers need at least ${formatNumber(MIN_POST_TROOPS)} troops`, true); return; }
+    conn?.send({ type: 'intent', intent: { type: 'post', tile, ratio } });
+    ping(sx, sy, `${post ? 'More archers' : 'Archers'} take post · ${formatNumber(troops)} troops`);
+    return;
+  }
+  const name = !seen ? 'the unknown' : o === 0 ? 'empty land' : state.name(o).replace(/^The /, 'the ');
+  if (unit === 'scouts') {
+    if (me.gold < SCOUT_GOLD) { ping(sx, sy, `Scouts cost ${SCOUT_GOLD} gold`, true); return; }
+    conn?.send({ type: 'intent', intent: { type: 'scout', tile } });
+    ping(sx, sy, `Scouts ride to ${name}`);
+    return;
+  }
+  const marchUnit = marchUnitFor(me);
+  const gold = Math.ceil((troops / 1000) * UNITS[marchUnit].goldPer1000);
+  if (troops < 1) { ping(sx, sy, 'No troops to send', true); return; }
+  if (gold > me.gold) { ping(sx, sy, `${unitName(marchUnit)} need ${formatNumber(gold)} gold (have ${formatNumber(me.gold)})`, true); return; }
+  // The order names the owner we saw; land never seen is a march into the unknown.
+  conn?.send({ type: 'intent', intent: { type: 'attack', tile, ratio, unit: marchUnit, ...(seen ? { expect: o } : {}) } });
+  const verb = !seen ? 'Into the unknown' : o === 0 ? 'Settling' : `Attacking ${name}`;
+  ping(sx, sy, `${verb} · ${formatNumber(troops)} ${unitName(marchUnit).toLowerCase()}`);
+}
+
+/** A short note that rises from where the player clicked, so every order is answered at once. */
+function ping(x: number, y: number, text: string, bad = false): void {
+  const el = document.createElement('div');
+  el.className = bad ? 'ping bad' : 'ping';
+  el.textContent = text;
+  el.style.left = `${x}px`;
+  el.style.top = `${y}px`;
+  document.body.append(el);
+  setTimeout(() => el.remove(), 1400);
+  for (const old of document.querySelectorAll('.ping')) if (old !== el && document.querySelectorAll('.ping').length > 3) old.remove();
+}
+
 function openMenu(tile: number, sx: number, sy: number, refresh = false): void {
   const menu = $('menu');
   const me = state.me;
@@ -489,7 +548,7 @@ function openMenu(tile: number, sx: number, sy: number, refresh = false): void {
     const who = !seen ? 'Unexplored land' : o === 0 ? 'Empty land' : state.name(o);
     const p = o ? state.players.get(o) : undefined;
     const general = p?.general ? `<div class="general"><b>Led by ${esc(p.general)}.</b> ${esc(p.tactic ?? '')}</div>` : '';
-    const marchUnit: UnitType = unit === 'archers' || unit === 'scouts' || !me.units[unit] ? 'infantry' : unit;
+    const marchUnit = marchUnitFor(me);
     const verb = !seen ? 'March into the unknown' : o === 0 ? 'Settle this land' : `Attack ${state.name(o).replace(/^The /, 'the ')}`;
     const gold = Math.ceil((troops / 1000) * UNITS[marchUnit].goldPer1000);
     const scoutBtn = `<button data-act="scout" ${me.gold < SCOUT_GOLD ? 'disabled' : ''}><span class="ico">${ICONS.scouts}</span>Send ${esc(unitName('scouts').toLowerCase())} here<span class="cost">${SCOUT_GOLD} gold</span></button>`;
@@ -542,10 +601,11 @@ $('pause').onclick = () => conn?.send({ type: 'pause', paused: !state.paused });
 // ------------------------------------------------------------------ input
 
 const canvas = $('map') as HTMLCanvasElement;
-let down: { x: number; y: number; moved: boolean } | null = null;
+let down: { x: number; y: number; moved: boolean; menu: boolean } | null = null;
 canvas.addEventListener('pointerdown', (e) => {
   if (e.button !== 0 && e.button !== 2) return;
-  down = { x: e.clientX, y: e.clientY, moved: false };
+  // Right click (or Ctrl+click on a Mac) opens the full menu; a plain click gives the order at once.
+  down = { x: e.clientX, y: e.clientY, moved: false, menu: e.button === 2 || e.ctrlKey };
   canvas.setPointerCapture(e.pointerId);
 });
 canvas.addEventListener('pointermove', (e) => {
@@ -566,7 +626,7 @@ canvas.addEventListener('pointermove', (e) => {
 canvas.addEventListener('pointerup', (e) => {
   canvas.classList.remove('drag');
   if (!down || !renderer) return;
-  const wasDrag = down.moved;
+  const wasDrag = down.moved, wantMenu = down.menu;
   down = null;
   if (wasDrag) return;
   const t = renderer.screenToTile(e.clientX, e.clientY);
@@ -575,7 +635,9 @@ canvas.addEventListener('pointerup', (e) => {
     if (conn) conn.send({ type: 'intent', intent: { type: 'spawn', tile: t } });
     return;
   }
-  if (state.phase === 'playing') openMenu(t, e.clientX, e.clientY);
+  if (state.phase !== 'playing') return;
+  if (wantMenu) openMenu(t, e.clientX, e.clientY);
+  else quickOrder(t, e.clientX, e.clientY);
 });
 canvas.addEventListener('pointerleave', () => { $('tip').hidden = true; if (renderer) renderer.hover = -1; });
 canvas.addEventListener('contextmenu', (e) => e.preventDefault());
@@ -614,7 +676,16 @@ function updateTip(t: number, x: number, y: number): void {
   const gen = o ? state.players.get(o)?.general : undefined;
   const who = !seen ? 'Never seen' : o === 0 ? 'Empty land' : state.name(o) + (gen ? ` (${gen})` : '');
   const age = state.live[t] ? 'live' : seen ? `news ${formatAge(state.ageSec(t))} old` : '';
-  tip.textContent = `${who}${age ? ' · ' + age : ''} · ${groundName(t)}near ${map.nearestTown(t)}`;
+  const me = state.me;
+  let hint = '';
+  if (me?.alive && state.phase === 'playing') {
+    const troops = formatNumber(Math.floor(me.troops * ratio));
+    hint = seen && o === state.you
+      ? (unit === 'archers' ? `Click: post ${troops} archers here` : 'Click: build here · right click: more')
+      : unit === 'scouts' ? `Click: send scouts (${SCOUT_GOLD} gold)`
+      : `Click: ${!seen ? 'march in' : o === 0 ? 'settle' : 'attack'} with ${troops} ${unitName(marchUnitFor(me)).toLowerCase()} · right click: more`;
+  }
+  tip.innerHTML = `${esc(`${who}${age ? ' · ' + age : ''} · ${groundName(t)}near ${map.nearestTown(t)}`)}${hint ? `<span class="hint">${esc(hint)}</span>` : ''}`;
   tip.hidden = false;
   tip.style.left = `${x + 14}px`;
   tip.style.top = `${y + 14}px`;
