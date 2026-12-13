@@ -53,11 +53,14 @@ receives land or news its player isn't allowed to know. Settings: `PORT`, `STATI
 The repository's `Dockerfile` is all Railway needs; it builds the game and the server and starts
 `node dist-server/index.js`, which listens on Railway's `PORT`.
 
-1. Sign up at railway.com with GitHub (the free plan needs no card).
+1. Sign up at railway.com with GitHub. New accounts start on a trial (30 days or $5, whichever comes
+   first). When it ends the server stops: switch to the **Free** plan on the Plans page (no card,
+   $5 of usage every month) and redeploy.
 2. **New Project → Deploy from GitHub repo**, allow Railway's GitHub app for this repository, pick it.
 3. In the new service: **Settings → Source → Branch**: the branch to run (until the multiplayer PR is
    merged: `claude/project-thread-qph6x6`). Every push to it redeploys.
-4. **Settings → Networking → Generate Domain** (target port 8787 if it asks).
+4. **Settings → Networking → Generate Domain**. If it asks for a port, take the one it suggests: Railway
+   sets `PORT` for the server and the domain must point at that same port.
 5. Optional: **Settings → Deploy → Healthcheck Path** `/healthz`.
 
 Open the generated `https://….up.railway.app` address: that page is the game, solo and multiplayer.
