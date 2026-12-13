@@ -111,8 +111,9 @@ describe('the news feed', () => {
     expect(feed.cardsShown).toBe(1);
     const t = shown()[0].text();
     expect(t).toContain('Player 2 took 36 tiles of our land near Cenabum and Lutetia.');
-    expect(t).toContain('12 riders');
-    expect(t).toMatch(/news 10–21 s old/);
+    expect(t).toMatch(/news 10–21 s old$/);
+    // The one-line card keeps only the age; the rest is in its hover text and in the log.
+    expect((shown()[0] as unknown as { title: string }).title).toContain('12 riders');
   });
 
   it('starts a new card when a war flares up again after a quiet spell', () => {
@@ -153,12 +154,12 @@ describe('the news feed', () => {
     expect(log.children[0].querySelector('.meta').textContent).toMatch(/^4 times/);
   });
 
-  it('never shows more than three cards, and keeps every report in the log', () => {
+  it('never shows more than four cards, and keeps every report in the log', () => {
     const { feed, shown, log } = makeFeed();
     for (let i = 0; i < 10; i++) feed.add([report(100, 'rider', 'r', { attacker: 10 + i, tiles: 1, place: 'A', ageSec: 5 })]);
-    for (let i = 0; i < 20; i++) { vi.advanceTimersByTime(300); expect(shown().length).toBeLessThanOrEqual(3); }
+    for (let i = 0; i < 20; i++) { vi.advanceTimersByTime(300); expect(shown().length).toBeLessThanOrEqual(4); }
     expect(log.children).toHaveLength(10);
-    expect(feed.cardsShown).toBeLessThanOrEqual(4);
+    expect(feed.cardsShown).toBeLessThanOrEqual(5);
   });
 
   it('keeps a busy ten-minute match to a few cards a minute', () => {
@@ -186,7 +187,7 @@ describe('the news feed', () => {
     const perMin = feed.cardsShown / minutes;
     // Enough happened for the test to mean something (if the rules change, pick a busier seed or start).
     expect(raw, 'too quiet a match to test the feed').toBeGreaterThan(300);
-    expect(maxShown).toBeLessThanOrEqual(3);
+    expect(maxShown).toBeLessThanOrEqual(4);
     // Dozens of reports a minute; the screen shows a handful of cards a minute.
     expect(perMin).toBeLessThan(raw / minutes / 10);
     expect(perMin).toBeLessThanOrEqual(6);

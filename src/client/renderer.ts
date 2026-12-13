@@ -4,7 +4,7 @@ import { BaseLayers, buildBaseLayers, makeCanvas, Relief, RELIEF_SCALE } from '.
 import { MapGL } from './mapgl';
 import { TerrainMarks } from './terrain';
 import type { Palette } from './palette';
-import type { ClientState, Rgb } from './state';
+import { formatAge, formatNumber, type ClientState, type Rgb } from './state';
 import { timed } from './perf';
 
 let INK = '#1e1914';
@@ -74,6 +74,8 @@ export class Renderer {
   private miniKey = '';
   cam: Camera;
   hover = -1;
+  /** The realm that leads on land (as far as our news tells us): it gets a crown over its name. */
+  leader = 0;
   flash: { tile: number; until: number } | null = null;
   private dpr = 1;
 
@@ -736,8 +738,65 @@ export class Renderer {
       if (x > W || y > H || x + w < 0 || y + h < 0) continue;
       ctx.globalAlpha = alpha;
       ctx.drawImage(sp.c, x, y, w, h);
+      // Under the name: its troops (live for us and for realms we see, old news with its age for the rest).
+      const zl = px / l.size;
+      const mx = cx - l.c * l.ey * zl, my = cy + l.c * l.ex * zl; // middle of the curved name
+      const nx = -l.ey, ny = l.ex;
+      this.drawTroops(l.id, mx + nx * px * 0.95, my + ny * px * 0.95, Math.max(11, Math.min(19, px * 0.5)), l.kind === 'tribe');
+      if (l.id === this.leader) this.drawCrown(mx - nx * px * 1.05, my - ny * px * 1.05, Math.max(12, Math.min(26, px * 0.62)));
     }
     ctx.globalAlpha = 1;
+  }
+
+  /** A realm's troop count under its name: live, or the last news of it and how old that is. */
+  private drawTroops(id: number, x: number, y: number, size: number, tribe: boolean): void {
+    const s = this.s, ctx = this.ctx;
+    let troops: number, age = 0;
+    if (id === s.you) {
+      if (!s.me) return;
+      troops = s.me.troops;
+    } else {
+      const k = s.intel.get(id);
+      if (!k) return;
+      troops = k.troops;
+      age = Math.max(0, (s.tick - k.tick) / 10);
+    }
+    const live = age < 2;
+    const text = live ? formatNumber(troops) : `${formatNumber(troops)} · ${formatAge(Math.round(age))} ago`;
+    ctx.font = `700 ${size}px ${this.pal.uiFont}`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.lineJoin = 'round';
+    ctx.globalAlpha = (tribe ? 0.75 : 0.95) * (live ? 1 : Math.max(0.5, 1 - age / 240));
+    ctx.lineWidth = Math.max(2.5, size * 0.28);
+    ctx.strokeStyle = `rgba(${this.pal.labelHalo.join(',')},0.75)`;
+    ctx.strokeText(text, x, y);
+    ctx.fillStyle = live ? `rgb(${this.pal.labelInk.join(',')})` : `rgba(${this.pal.labelInk.join(',')},0.8)`;
+    ctx.fillText(text, x, y);
+    ctx.globalAlpha = 1;
+  }
+
+  /** A small gold crown over the leading realm's name. */
+  private drawCrown(x: number, y: number, size: number): void {
+    const ctx = this.ctx, w = size, h = size * 0.62;
+    ctx.save();
+    ctx.translate(x - w / 2, y - h / 2);
+    ctx.beginPath();
+    ctx.moveTo(0, h);
+    ctx.lineTo(0, h * 0.25);
+    ctx.lineTo(w * 0.28, h * 0.6);
+    ctx.lineTo(w * 0.5, 0);
+    ctx.lineTo(w * 0.72, h * 0.6);
+    ctx.lineTo(w, h * 0.25);
+    ctx.lineTo(w, h);
+    ctx.closePath();
+    ctx.fillStyle = '#e4bd58';
+    ctx.strokeStyle = 'rgba(60, 40, 10, 0.85)';
+    ctx.lineWidth = Math.max(1.2, size * 0.07);
+    ctx.lineJoin = 'round';
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
   }
 
   /** Draws a curved name once at font size px, centred on its realm's middle. */

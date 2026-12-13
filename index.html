@@ -11,29 +11,35 @@
   <canvas id="map"></canvas>
   <canvas id="overlay"></canvas>
 
-  <header id="topbar" hidden>
-    <div class="brand">ClosedBack</div>
-    <div class="stat troops" title="Troops you have now, out of the most your land can feed. Always live.">
-      <span class="ico" data-ico="troops"></span><b id="troops">0</b><span class="sub" id="troopcap"></span>
-      <span class="bar"><span id="troopbar"></span></span>
+  <!-- Top left: the realms, ranked by land as far as our news tells us. -->
+  <aside id="board" class="panel" hidden>
+    <div class="bh">
+      <span class="ttl">Realms</span>
+      <span class="win" id="land" title="Share of the map you hold, as far as your news tells you. 80% wins.">0%</span>
+      <button id="boardtoggle" class="mini" title="Show fewer realms" aria-label="Show fewer realms">–</button>
     </div>
-    <div class="stat gold" title="Gold for buildings. Always live.">
-      <span class="ico" data-ico="gold"></span><b id="gold">0</b><span class="sub" id="goldrate"></span>
-    </div>
-    <div class="stat land" title="Share of the map you hold, as far as your news tells you. 80% wins.">
-      <span class="ico" data-ico="land"></span><b id="land">0%</b><span class="sub">of 80% to win</span>
-    </div>
+    <div class="goal"><span class="bar"><span id="landbar"></span><i></i></span><span class="sub">80% wins</span></div>
+    <ol id="boardrows"></ol>
+    <div class="foot">Rivals as last seen. Riders and scouts bring news.</div>
+  </aside>
+
+  <!-- Top centre: what is under the cursor. -->
+  <div id="hoverbar" class="panel" hidden></div>
+
+  <!-- Top right: time, research, news, help, pause. -->
+  <header id="topbar" class="panel" hidden>
+    <div class="stat peace" id="peace" hidden title="Countries leave you alone for the first two minutes. Tribes do not wait."></div>
     <div class="stat riders" id="riderstat" title="Riders carrying news to your capital. You only learn what happened out of sight when they arrive.">
       <span class="ico" data-ico="rider"></span><b id="riders">0</b><span class="sub" id="riderlbl">riders on the road</span>
     </div>
-    <button id="erabtn" class="barbtn era" title="Spend gold on research: upgrades, and the medieval era"><span class="ico" data-ico="research"></span><span id="eraname">Ancient era</span><span class="sub" id="eraprog"></span></button>
-    <div class="spacer"></div>
-    <div class="stat peace" id="peace" hidden title="Countries leave you alone for the first two minutes. Tribes do not wait."></div>
     <div class="stat clock" title="Match time"><span class="ico" data-ico="clock"></span><b id="clock">0:00</b></div>
-    <button id="newslog" class="barbtn" title="Every report so far"><span class="ico" data-ico="scroll"></span>News log<span id="newsbadge" class="badge" hidden></span></button>
-    <button id="pause" class="barbtn"><span class="ico" data-ico="pause"></span><span id="pauselbl">Pause</span></button>
+    <button id="erabtn" class="barbtn era" title="Spend gold on research: upgrades, and the medieval era"><span class="ico" data-ico="research"></span><span id="eraname">Ancient era</span><span class="sub" id="eraprog"></span></button>
+    <button id="newslog" class="barbtn" title="Every report so far"><span class="ico" data-ico="scroll"></span>News<span id="newsbadge" class="badge" hidden></span></button>
+    <button id="helpbtn" class="barbtn icon" title="What the colours and marks mean" aria-label="Map key">?</button>
+    <button id="pause" class="barbtn icon" title="Pause (Space)" aria-label="Pause"><span class="ico" data-ico="pause"></span><span id="pauselbl" class="sr">Pause</span></button>
   </header>
 
+  <!-- Bottom right: one line per piece of news. -->
   <div id="cards" hidden></div>
 
   <aside id="research" class="panel" hidden>
@@ -50,15 +56,30 @@
     <ol id="reports"></ol>
   </aside>
 
+  <!-- Bottom centre: marches under way, then the army, gold, troop type, send share and buildings. -->
   <div id="bottom" hidden>
-    <ul id="marches"></ul>
-    <div id="controls" class="panel">
-      <div id="units" role="radiogroup" aria-label="Troop type"></div>
-      <span class="divider"></span>
-      <label for="ratio" class="lbl">Send</label>
-      <input id="ratio" type="range" min="5" max="100" step="1" value="50" title="How much of your army each march takes. Keys 1 to 9 and 0." />
-      <b id="ratioval">50%</b>
-      <span class="sub" id="ratiotroops"></span>
+    <div id="marches"></div>
+    <div id="dock" class="panel">
+      <div class="dockrow">
+        <div class="res troops" title="Troops you have now, out of the most your land can feed, and how fast they grow. Always live.">
+          <span class="ico" data-ico="troops"></span>
+          <div class="nums"><b id="troops">0</b><span class="of" id="troopcap"></span><span class="rate" id="troopgrow"></span></div>
+          <span class="bar"><span id="troopbar"></span></span>
+        </div>
+        <div class="res gold" title="Gold for buildings, research, cavalry and siege. Always live.">
+          <span class="ico" data-ico="gold"></span>
+          <div class="nums"><b id="gold">0</b><span class="rate" id="goldrate"></span></div>
+        </div>
+        <span class="divider"></span>
+        <div id="units" role="radiogroup" aria-label="Troop type"></div>
+        <span class="divider"></span>
+        <div class="send">
+          <label for="ratio" class="lbl">Send</label>
+          <input id="ratio" type="range" min="5" max="100" step="1" value="20" title="How much of your army each march takes. Keys 1 to 9 and 0." />
+          <div class="sendval"><b id="ratioval">20%</b><span id="ratiotroops"></span></div>
+        </div>
+      </div>
+      <div class="dockrow builds" id="builds" role="toolbar" aria-label="Build"></div>
     </div>
   </div>
 
@@ -67,11 +88,14 @@
   </div>
 
   <div id="legend" class="panel" hidden>
+    <h3>Map key</h3>
     <div><span class="sw live"></span>Bright: your land, and land you see live</div>
-    <div><span class="sw stale"></span>Pale: old news</div>
+    <div><span class="sw stale"></span>Pale: old news, fading with age</div>
     <div><span class="sw unknown"></span>Mist: never seen</div>
     <div><span class="sw edge"></span>Gold edge: your realm</div>
     <div><span class="sw flag"></span>Flag: head of a march</div>
+    <div><span class="sw num">12k</span>Troops under a name: live, or last seen and how long ago</div>
+    <div class="keys">Click land: march · Right click: more · Q–T troop type · Z–B build · 1–0 send share · H home · F whole map · Space pause</div>
   </div>
 
   <div id="banner" hidden></div>
@@ -85,7 +109,7 @@
       <p class="lead">Grow your realm across the ancient world. You see your own marches as they happen, but you hear late what others do to you.</p>
       <ul class="how">
         <li><span class="ico" data-ico="star"></span>Click open land to found your capital.</li>
-        <li><span class="ico" data-ico="sword"></span>Click any land to march on it at once. Pick the troop type and how many go at the bottom. Click your own land to build; right click for more.</li>
+        <li><span class="ico" data-ico="sword"></span>Click any land to march on it at once. Pick the troop type and how many go at the bottom. Build from the bar at the bottom; right click for more.</li>
         <li><span class="ico" data-ico="research"></span>Spend gold on buildings and research to reach the medieval era.</li>
         <li><span class="ico" data-ico="rider"></span>Riders bring news from lands you cannot see. Watchtowers see live.</li>
         <li><span class="ico" data-ico="land"></span>Hold 80% of the land to win.</li>

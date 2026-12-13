@@ -3,7 +3,7 @@ import { ICONS } from './icons';
 import { formatAge } from './state';
 
 /**
- * The news feed: cards that slide in at the top left, and the News log.
+ * The news feed: one-line cards at the bottom right, and the News log.
  *
  * The playtest counted 80 to 130 reports a minute in a busy match, and big news drowned in small
  * news. So every report is sorted by how much it matters:
@@ -62,7 +62,7 @@ interface Front {
 }
 
 const FRONT_GAP_TICKS = 450; // 45 s without news ends a front; the next report starts a new card
-const MAX_CARDS = 3;
+const MAX_CARDS = 4; // one line each, at the bottom right
 const CARD_MS: Record<Tier, number> = { urgent: 20000, important: 10000, routine: 7000 };
 const CARD_MAX_MS = 40000; // a front's card leaves after this even if news keeps coming (the log keeps counting)
 const NEW_CARD_GAP_MS = 900; // at most about one new card a second; the rest wait their turn
@@ -293,7 +293,10 @@ export class NewsFeed {
     c.innerHTML = `<span class="tile"><span class="ico">${ICONS[e.tier === 'urgent' ? 'alarm' : ICON[e.kind]]}</span></span><div><div class="title"></div><div class="txt"></div><div class="meta"></div></div>`;
     c.querySelector('.title')!.textContent = e.title;
     c.querySelector('.txt')!.textContent = e.text;
-    c.querySelector('.meta')!.textContent = e.meta;
+    // One line on screen: keep only how old the news is (or that it was seen live); the log has the rest.
+    const bits = e.meta.split(' · ');
+    c.querySelector('.meta')!.textContent = bits.find((b) => / old$|live|signal|times/.test(b)) ?? bits[bits.length - 1];
+    c.title = `${e.text} (${e.meta})`;
   }
 
   private fillLog(e: Entry): void {

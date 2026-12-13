@@ -1,6 +1,6 @@
 import { CUT_OFF, GameMap, GROUND } from './game/map';
 import type { BuildingType, Report, ResearchId, ServerMessage, UnitType } from './game/protocol';
-import { BUILDING_GAP, MIN_POST_TROOPS, PEACE_SECONDS, RESEARCH, SCOUT_GOLD, UNITS } from './game/config';
+import { BUILDING_GAP, MIN_POST_TROOPS, PEACE_SECONDS, RESEARCH, SCOUT_GOLD, UNITS, troopGrowth } from './game/config';
 import { DEFAULT_MAP, loadMap } from './map';
 import { reliefUrl } from './map/relief';
 import { mountMapPicker } from './client/mappicker';
@@ -24,7 +24,7 @@ let state!: ClientState;
 let mapId = DEFAULT_MAP;
 let renderer: Renderer | undefined;
 let conn: Connection | null = null;
-let ratio = 0.5;
+let ratio = 0.2; // OpenFront's default share: small marches are how players expand
 let unit: UnitType = 'infantry';
 let bannerTimer = 0;
 
@@ -38,6 +38,8 @@ const UNIT_HELP: Record<UnitType, string> = {
   scouts: 'A small party that rides into the fog and shows the land around it live for a while.',
 };
 const BUILD_ORDER: BuildingType[] = ['city', 'tower', 'garrison', 'stables', 'workshop'];
+/** Build keys sit on the row under the troop keys (Q–T). */
+const BUILD_KEYS: Record<string, BuildingType> = { z: 'city', x: 'tower', c: 'garrison', v: 'stables', b: 'workshop' };
 const BUILD_INFO: Record<BuildingType, { name: string; note: string }> = {
   city: { name: 'City', note: 'More troops and gold' },
   tower: { name: 'Watchtower', note: 'See this area live' },
@@ -102,6 +104,7 @@ async function boot(): Promise<void> {
   await prepareMap(mapId);
   picker.setBusy(false);
   buildUnitButtons();
+  buildBuildButtons();
   requestAnimationFrame(frame);
   go.disabled = false;
   go.textContent = 'Start a match';
@@ -159,8 +162,9 @@ let matchShown = true;
 function showMatch(): void {
   matchShown = true;
   $('start').hidden = true;
-  for (const el of ['topbar', 'cards', 'bottom', 'minibox', 'legend']) $(el).hidden = false;
+  for (const el of ['topbar', 'cards', 'bottom', 'minibox', 'board']) $(el).hidden = false;
   renderUnits();
+  renderBuilds();
   showBanner(spawnHint(), 0, true);
 }
 
@@ -188,11 +192,12 @@ function updateHud(): void {
   if (!me) return;
   $('troops').textContent = formatNumber(me.troops);
   $('troopcap').textContent = `/ ${formatNumber(me.cap)}`;
+  $('troopgrow').textContent = me.alive ? `+${formatNumber(Math.round(troopGrowth(me.troops, me.cap, false)))}/s` : '';
   $('troopbar').style.width = `${Math.min(100, (me.troops / me.cap) * 100)}%`;
   $('gold').textContent = formatNumber(me.gold);
-  $('goldrate').textContent = `+${Math.round(me.goldRate)}/s`;
-  const share = (state.knownTiles / state.playable) * 100;
-  $('land').textContent = `${share.toFixed(share < 1 ? 2 : 1)}%`;
+  $('goldrate').textContent = `+${formatNumber(Math.round(me.goldRate))}/s`;
+  goldReward(me.gold, me.goldRate);
+
   // Riders still on the road: news we know is coming but do not have yet.
   const riders = state.riders.length;
   $('riders').textContent = String(riders);
@@ -210,16 +215,185 @@ function updateHud(): void {
   const clockBox = $('clock').parentElement!;
   clockBox.classList.toggle('warn', left >= 0 && left <= 300);
   clockBox.title = left >= 0 ? 'Time left. When it runs out, the realm with the most land wins (80% wins at once).' : 'Match time';
-  $('marches').innerHTML = me.attacks
-    .map((a) => `<li><span class="ico">${ICONS[a.unit]}</span> ${esc(unitName(a.unit))} marching into <b>${esc(a.target ? state.name(a.target) : 'empty land')}</b>: ${formatNumber(a.troops)} troops, ${a.taken} tiles taken</li>`)
-    .join('');
+  renderMarches();
   renderUnits();
+  renderBuilds();
+  renderBoard();
+  if (hoverTile >= 0) updateHover(hoverTile);
   renderEra();
   if (!$('research').hidden) renderResearch();
   refreshMenu();
-  $('pauselbl').textContent = state.paused ? 'Resume' : 'Pause';
-  $('pause').querySelector('.ico')!.innerHTML = ICONS[state.paused ? 'play' : 'pause'];
+  if (pausedShown !== state.paused) {
+    pausedShown = state.paused;
+    $('pauselbl').textContent = state.paused ? 'Resume' : 'Pause';
+    $('pause').querySelector('.ico')!.innerHTML = ICONS[state.paused ? 'play' : 'pause'];
+    $('pause').classList.toggle('on', state.paused);
+  }
   showRatio();
+}
+
+let pausedShown: boolean | null = null;
+
+/** Gold that arrives in one lump (a city's treasury carried off) rises from the gold counter. */
+let lastGold = -1;
+function goldReward(gold: number, rate: number): void {
+  const gain = gold - lastGold;
+  if (lastGold >= 0 && gain > Math.max(150, rate * 1.5)) {
+    const pop = document.createElement('span');
+    pop.className = 'goldpop';
+    pop.textContent = `+${formatNumber(Math.round(gain))}`;
+    $('gold').closest('.res')!.append(pop);
+    setTimeout(() => pop.remove(), 1900);
+  }
+  lastGold = gold;
+}
+
+/** One chip per march of ours (click: look at it, cross: pull back) and one red chip per enemy march on us we can see. */
+function renderMarches(): void {
+  const me = state.me!;
+  const ours = me.attacks.map((a) => `<span class="chip" data-tile="${a.tip}"><span class="ico">${ICONS[a.unit]}</span><b>${formatNumber(a.troops)}</b><span class="to">→ <em>${esc(a.target ? state.name(a.target).replace(/^The /, 'the ') : 'empty land')}</em> · ${a.taken} tiles</span><button class="x" data-retreat="${a.id}" title="Pull back: the march stops and most of its troops come home" aria-label="Pull back">✕</button></span>`);
+  const theirs = state.seen.filter((a) => a.target === state.you)
+    .map((a) => `<span class="chip enemy" data-tile="${a.tip}"><span class="ico">${ICONS.sword}</span><b>${formatNumber(a.troops)}</b><span class="to"><em>${esc(state.name(a.attacker))}</em> → us</span></span>`);
+  const html = theirs.concat(ours).join('');
+  const box = $('marches');
+  if (box.dataset.html === html) return;
+  box.dataset.html = html;
+  box.innerHTML = html;
+}
+$('marches').addEventListener('click', (e) => {
+  const el = e.target as HTMLElement;
+  const x = el.closest<HTMLButtonElement>('[data-retreat]');
+  if (x) { conn?.send({ type: 'intent', intent: { type: 'retreat', attack: Number(x.dataset.retreat) } }); x.disabled = true; return; }
+  const chip = el.closest<HTMLElement>('.chip');
+  if (chip) jumpTo(Number(chip.dataset.tile));
+});
+
+// ------------------------------------------------------------------ leaderboard
+
+let boardShort = false;
+let boardAt = 0;
+const CROWN_SVG = '<svg viewBox="0 0 14 10"><path d="M1 9V3l3.2 3L7 1l2.8 5L13 3v6z" fill="#e4bd58" stroke="#6b4c12" stroke-width="0.9" stroke-linejoin="round"/></svg>';
+
+/** Realms ranked by land, as far as our news tells us; rivals' troops as last seen, with their age. */
+function renderBoard(force = false): void {
+  const now = performance.now();
+  if (!force && now - boardAt < 500) return;
+  boardAt = now;
+  const ids: number[] = [];
+  for (const id of state.players.keys()) if (state.ownerCount[id] > 0 || id === state.you) ids.push(id);
+  ids.sort((a, b) => state.ownerCount[b] - state.ownerCount[a]);
+  const leader = ids.find((id) => state.ownerCount[id] > 0) ?? 0;
+  if (renderer) renderer.leader = leader;
+  const top = boardShort ? 3 : 8;
+  const youAt = ids.indexOf(state.you);
+  const shown = ids.slice(0, top);
+  const row = (id: number, rank: number): string => {
+    const p = state.players.get(id)!;
+    const share = (state.ownerCount[id] / state.playable) * 100;
+    let troops: string;
+    if (id === state.you) troops = `<span class="tr">${formatNumber(state.me?.troops ?? 0)}</span>`;
+    else {
+      const k = state.intel.get(id);
+      const age = k ? (state.tick - k.tick) / 10 : 0;
+      troops = !k ? '<span class="tr none" title="Never seen: send scouts, or watch from a tower">?</span>'
+        : age < 2 ? `<span class="tr">${formatNumber(k.troops)}</span>`
+        : `<span class="tr old" title="Last seen ${formatAge(Math.round(age))} ago">${formatNumber(k.troops)}<small>${shortAge(age)}</small></span>`;
+    }
+    return `<li data-id="${id}" class="${id === state.you ? 'you' : ''}"><span class="rk">${rank}</span><span class="sw" style="background:${p.color}"></span><span class="nm">${id === leader ? CROWN_SVG : ''}${esc(state.name(id))}</span><span class="ld">${share.toFixed(share < 10 ? 1 : 0)}%</span>${troops}</li>`;
+  };
+  let html = shown.map((id, i) => row(id, i + 1)).join('');
+  if (youAt >= top) html += `<li class="gap"></li>${row(state.you, youAt + 1)}`;
+  const box = $('boardrows');
+  if (box.dataset.html !== html) { box.dataset.html = html; box.innerHTML = html; }
+  // Our share in the header, from the same count as our row.
+  const share = (state.ownerCount[state.you] / state.playable) * 100;
+  $('land').textContent = `${share.toFixed(share < 1 ? 2 : 1)}%`;
+  $('landbar').style.width = `${Math.min(100, share)}%`;
+}
+function shortAge(sec: number): string {
+  return sec < 60 ? `${Math.round(sec)}s` : `${Math.floor(sec / 60)}m`;
+}
+$('boardrows').addEventListener('click', (e) => {
+  const li = (e.target as HTMLElement).closest<HTMLElement>('li[data-id]');
+  if (li) lookAtRealm(Number(li.dataset.id));
+});
+$('boardtoggle').onclick = () => {
+  boardShort = !boardShort;
+  $('boardtoggle').textContent = boardShort ? '+' : '–';
+  $('boardtoggle').title = boardShort ? 'Show more realms' : 'Show fewer realms';
+  renderBoard(true);
+};
+/** Centres the map on the middle of what we know of a realm. */
+function lookAtRealm(id: number): void {
+  if (!renderer) return;
+  if (id === state.you && state.me && state.me.capital >= 0) { renderer.centerOn(state.me.capital); return; }
+  let sx = 0, sy = 0, n = 0;
+  const w = map.width;
+  for (let t = 0; t < state.owner.length; t++) if (state.owner[t] === id) { sx += t % w; sy += (t / w) | 0; n++; }
+  if (n) renderer.lookAt(sx / n + 0.5, sy / n + 0.5);
+}
+
+// ------------------------------------------------------------------ build bar
+
+/** The building waiting for a click on our land (from the build bar or its key), or null. */
+let placing: BuildingType | null = null;
+
+function buildBuildButtons(): void {
+  const box = $('builds');
+  box.innerHTML = '';
+  const keys = Object.fromEntries(Object.entries(BUILD_KEYS).map(([k, b]) => [b, k.toUpperCase()]));
+  for (const b of BUILD_ORDER) {
+    const btn = document.createElement('button');
+    btn.dataset.b = b;
+    btn.innerHTML = `<kbd>${keys[b]}</kbd><span class="ico">${ICONS[b]}</span><span class="nm">${BUILD_INFO[b].name}</span><span class="pr"></span><span class="ct"></span>`;
+    btn.onclick = () => armBuild(placing === b ? null : b);
+    box.append(btn);
+  }
+}
+
+function renderBuilds(): void {
+  const me = state?.me;
+  if (!me) return;
+  for (const btn of $('builds').querySelectorAll<HTMLButtonElement>('button')) {
+    const b = btn.dataset.b as BuildingType;
+    const cost = me.costs[b];
+    const one = (b === 'stables' || b === 'workshop') && me.counts[b] > 0;
+    const dear = !one && me.gold < cost;
+    const sig = `${cost}|${me.counts[b]}|${one}|${dear}|${placing === b}`;
+    if (btn.dataset.sig === sig) continue;
+    btn.dataset.sig = sig;
+    btn.querySelector('.pr')!.textContent = one ? 'Built' : `${formatNumber(cost)} gold`;
+    btn.querySelector('.ct')!.textContent = me.counts[b] ? String(me.counts[b]) : '';
+    btn.classList.toggle('dear', dear);
+    btn.classList.toggle('on', placing === b);
+    btn.disabled = one;
+    btn.title = `${BUILD_INFO[b].name}: ${BUILD_INFO[b].note}.${dear ? ` Needs ${formatNumber(cost)} gold (have ${formatNumber(me.gold)}).` : ' Then click our land.'}`;
+  }
+}
+
+function armBuild(b: BuildingType | null): void {
+  const me = state.me;
+  if (b && me) {
+    const cost = me.costs[b];
+    if (me.gold < cost) { ping(innerWidth / 2, innerHeight - 160, `${BUILD_INFO[b].name} needs ${formatNumber(cost)} gold (have ${formatNumber(me.gold)})`, true); return; }
+  }
+  placing = b;
+  canvas.classList.toggle('placing', !!b);
+  closeMenu();
+  renderBuilds();
+  if (hoverTile >= 0) updateHover(hoverTile);
+}
+
+/** Places the chosen building on a tile of ours, or says why not. */
+function placeBuilding(tile: number, sx: number, sy: number): void {
+  const b = placing!;
+  const me = state.me!;
+  if (state.owner[tile] !== state.you || state.time[tile] < 0) { ping(sx, sy, 'Build on our own land', true); return; }
+  if (state.buildings.some((x) => map.dist(x.tile, tile) < BUILDING_GAP)) { ping(sx, sy, 'Too close to another building', true); return; }
+  if (me.gold < me.costs[b]) { ping(sx, sy, `Needs ${formatNumber(me.costs[b])} gold`, true); armBuild(null); return; }
+  conn?.send({ type: 'intent', intent: { type: 'build', tile, building: b } });
+  ping(sx, sy, `${BUILD_INFO[b].name} going up · ${formatNumber(me.costs[b])} gold`);
+  armBuild(null);
 }
 
 function showRatio(): void {
@@ -264,16 +438,18 @@ for (const b of document.querySelectorAll<HTMLButtonElement>('#log .filters butt
   };
 }
 
-$('newslog').onclick = () => {
-  const log = $('log');
-  log.hidden = !log.hidden;
-  $('newslog').classList.toggle('on', !log.hidden);
-  if (!log.hidden) {
-    news?.logOpened();
-    $('research').hidden = true;
-    $('erabtn').classList.remove('on');
+/** The research panel, news log and map key share the space under the top right cluster: one at a time. */
+const SIDE: [string, string][] = [['research', 'erabtn'], ['log', 'newslog'], ['legend', 'helpbtn']];
+function toggleSide(panel: string): boolean {
+  const open = $(panel).hidden !== false;
+  for (const [p, b] of SIDE) {
+    $(p).hidden = !(open && p === panel);
+    $(b).classList.toggle('on', open && p === panel);
   }
-};
+  return open;
+}
+$('newslog').onclick = () => { if (toggleSide('log')) news?.logOpened(); };
+$('helpbtn').onclick = () => { toggleSide('legend'); };
 
 // ------------------------------------------------------------------ minimap
 
@@ -415,16 +591,7 @@ function renderResearch(): void {
   }
 }
 
-$('erabtn').onclick = () => {
-  const box = $('research');
-  box.hidden = !box.hidden;
-  $('erabtn').classList.toggle('on', !box.hidden);
-  if (!box.hidden) {
-    renderResearch();
-    $('log').hidden = true;
-    $('newslog').classList.remove('on');
-  }
-};
+$('erabtn').onclick = () => { if (toggleSide('research')) renderResearch(); };
 
 // ------------------------------------------------------------------ menu
 
@@ -464,6 +631,7 @@ function quickOrder(tile: number, sx: number, sy: number): void {
   const me = state.me;
   if (!me || !me.alive) return;
   closeMenu();
+  if (placing) { if (map.isLand(tile)) placeBuilding(tile, sx, sy); return; }
   if (!map.isLand(tile)) {
     if (map.terrain[tile] === CUT_OFF) showBanner('A far island. No crossing reaches it.', 2500);
     return;
@@ -564,7 +732,7 @@ function openMenu(tile: number, sx: number, sy: number, refresh = false): void {
   menu.innerHTML = html;
   menu.hidden = false;
   menuAt = { tile, sx, sy, sig: menuSig(tile), at: performance.now() };
-  $('tip').hidden = true;
+  $('hoverbar').hidden = true;
   if (!refresh) {
     const w = menu.offsetWidth, h = menu.offsetHeight;
     menu.style.left = `${Math.min(window.innerWidth - w - 8, sx + 10)}px`;
@@ -621,7 +789,8 @@ canvas.addEventListener('pointermove', (e) => {
   }
   const t = renderer.screenToTile(e.clientX, e.clientY);
   renderer.hover = t >= 0 && map.isLand(t) ? t : -1;
-  updateTip(t, e.clientX, e.clientY);
+  hoverTile = t >= 0 && map.isLand(t) ? t : -1;
+  updateHover(hoverTile);
 });
 canvas.addEventListener('pointerup', (e) => {
   canvas.classList.remove('drag');
@@ -636,10 +805,11 @@ canvas.addEventListener('pointerup', (e) => {
     return;
   }
   if (state.phase !== 'playing') return;
+  if (wantMenu && placing) { armBuild(null); return; }
   if (wantMenu) openMenu(t, e.clientX, e.clientY);
   else quickOrder(t, e.clientX, e.clientY);
 });
-canvas.addEventListener('pointerleave', () => { $('tip').hidden = true; if (renderer) renderer.hover = -1; });
+canvas.addEventListener('pointerleave', () => { hoverTile = -1; $('hoverbar').hidden = true; if (renderer) renderer.hover = -1; });
 canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 canvas.addEventListener('wheel', (e) => {
   e.preventDefault();
@@ -648,13 +818,15 @@ canvas.addEventListener('wheel', (e) => {
 }, { passive: false });
 window.addEventListener('resize', () => { renderer?.resize(); sizeMinimap(); });
 window.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape') closeMenu();
+  if (e.key === 'Escape') { closeMenu(); armBuild(null); }
   if ((e.target as HTMLElement).tagName === 'INPUT') return;
   if (/^[0-9]$/.test(e.key)) setRatio(e.key === '0' ? 1 : Number(e.key) / 10);
   const u = UNIT_KEYS[e.key.toLowerCase()];
   if (u && !e.ctrlKey && !e.metaKey && !e.altKey) setUnit(u);
   if (e.key === ' ' && state.phase === 'playing') { e.preventDefault(); conn?.send({ type: 'pause', paused: !state.paused }); }
-  if ((e.key === 'c' || e.key === 'C') && state.me && state.me.capital >= 0) renderer?.centerOn(state.me.capital);
+  const bk = BUILD_KEYS[e.key.toLowerCase()];
+  if (bk && state.phase === 'playing' && !e.ctrlKey && !e.metaKey && !e.altKey) armBuild(placing === bk ? null : bk);
+  if ((e.key === 'h' || e.key === 'H') && state.me && state.me.capital >= 0) renderer?.centerOn(state.me.capital);
   if (e.key === 'f' || e.key === 'F') renderer?.fit();
 });
 document.addEventListener('pointerdown', (e) => {
@@ -668,27 +840,66 @@ function groundName(t: number): string {
   return g === GROUND.FOREST ? 'forest · ' : g === GROUND.HILLS ? 'hills · ' : g === GROUND.MOUNTAINS ? 'mountains · ' : g === GROUND.DESERT ? 'desert · ' : '';
 }
 
-function updateTip(t: number, x: number, y: number): void {
-  const tip = $('tip');
-  if (t < 0 || !map.isLand(t) || state.phase === 'spawn' || !$('menu').hidden) { tip.hidden = true; return; }
+let hoverTile = -1;
+
+/** The bar at the top centre: whose land is under the cursor, their troops as last seen, and what a click does. */
+function updateHover(t: number): void {
+  const bar = $('hoverbar');
+  if (t < 0 || !map.isLand(t) || state.phase === 'spawn' || !$('menu').hidden) { bar.hidden = true; return; }
   const seen = state.time[t] >= 0;
-  const o = state.owner[t];
-  const gen = o ? state.players.get(o)?.general : undefined;
-  const who = !seen ? 'Never seen' : o === 0 ? 'Empty land' : state.name(o) + (gen ? ` (${gen})` : '');
-  const age = state.live[t] ? 'live' : seen ? `news ${formatAge(state.ageSec(t))} old` : '';
+  const o = seen ? state.owner[t] : 0;
+  const p = o ? state.players.get(o) : undefined;
+  const kind = !p ? '' : o === state.you ? '' : p.kind === 'tribe' ? 'Tribe' : p.kind === 'human' ? 'Player' : p.general ? `Led by ${p.general}` : 'Country';
+  const who = !seen ? 'Never seen' : o === 0 ? 'Empty land' : state.name(o);
+  const age = state.live[t] ? 'seen live' : seen ? `news ${formatAge(state.ageSec(t))} old` : 'in the mist';
+  let nums = '';
+  if (o) {
+    let troops = '';
+    if (o === state.you) troops = formatNumber(state.me?.troops ?? 0);
+    else {
+      const k = state.intel.get(o);
+      const a = k ? (state.tick - k.tick) / 10 : 0;
+      troops = !k ? '<span class="old">not seen yet</span>' : a < 2 ? formatNumber(k.troops) : `${formatNumber(k.troops)} <span class="old">${formatAge(Math.round(a))} ago</span>`;
+    }
+    const share = (state.ownerCount[o] / state.playable) * 100;
+    nums = `<span class="t"><span class="ico">${ICONS.troops}</span>${troops}</span><span class="l"><span class="ico">${ICONS.land}</span>${share.toFixed(share < 1 ? 2 : 1)}%</span>`;
+  }
   const me = state.me;
   let hint = '';
   if (me?.alive && state.phase === 'playing') {
     const troops = formatNumber(Math.floor(me.troops * ratio));
-    hint = seen && o === state.you
+    if (placing) hint = seen && o === state.you ? `Click: build a ${BUILD_INFO[placing].name.toLowerCase()} here (${formatNumber(me.costs[placing])} gold)` : 'Pick a spot on our own land · right click to cancel';
+    else hint = seen && o === state.you
       ? (unit === 'archers' ? `Click: post ${troops} archers here` : 'Click: build here · right click: more')
       : unit === 'scouts' ? `Click: send scouts (${SCOUT_GOLD} gold)`
-      : `Click: ${!seen ? 'march in' : o === 0 ? 'settle' : 'attack'} with ${troops} ${unitName(marchUnitFor(me)).toLowerCase()} · right click: more`;
+      : `Click: ${!seen ? 'march in' : o === 0 ? 'settle' : 'attack'} with ${troops} ${unitName(marchUnitFor(me)).toLowerCase()}`;
   }
-  tip.innerHTML = `${esc(`${who}${age ? ' · ' + age : ''} · ${groundName(t)}near ${map.nearestTown(t)}`)}${hint ? `<span class="hint">${esc(hint)}</span>` : ''}`;
-  tip.hidden = false;
-  tip.style.left = `${x + 14}px`;
-  tip.style.top = `${y + 14}px`;
+  const color = p ? p.color : seen ? 'rgba(230,224,210,0.5)' : 'rgba(230,224,210,0.15)';
+  const html = `<span class="sw" style="background:${color}"></span><span class="who">${esc(who)}${kind ? `<small>${esc(kind)}</small>` : ''}</span><span class="nums">${nums}</span>`
+    + `<span class="where">${esc(`${groundName(t)}near ${map.nearestTown(t)} · ${age}`)}${hint ? ` · <b>${esc(hint)}</b>` : ''}</span>`;
+  if (bar.dataset.html !== html) { bar.dataset.html = html; bar.innerHTML = html; }
+  bar.classList.toggle('build', !!placing);
+  bar.hidden = false;
+  placeHoverBar(bar);
+}
+
+/** Centres the hover bar in the free space between the leaderboard and the top right cluster, or drops it below them. */
+function placeHoverBar(bar: HTMLElement): void {
+  const b = $('board').getBoundingClientRect(), c = $('topbar').getBoundingClientRect();
+  const left = $('board').hidden ? 0 : b.right, right = $('topbar').hidden ? innerWidth : c.left;
+  const free = right - left - 24;
+  const key = `${Math.round(left)},${Math.round(right)}`;
+  if (bar.dataset.place === key) return;
+  bar.dataset.place = key;
+  if (free >= 440) {
+    bar.style.top = '12px';
+    bar.style.left = `${(left + right) / 2}px`;
+    bar.style.maxWidth = `${Math.min(680, free)}px`;
+  } else {
+    bar.style.top = '62px';
+    bar.style.left = '50%';
+    bar.style.maxWidth = `${Math.min(640, innerWidth - 2 * 310)}px`;
+  }
 }
 
 function frame(): void {
