@@ -33,6 +33,8 @@ export class Session {
       case 'keepPlaying':
         this.game?.keepPlaying();
         return null;
+      case 'speed': // the clock that runs the session handles it (src/host.ts)
+        return null;
     }
   }
 

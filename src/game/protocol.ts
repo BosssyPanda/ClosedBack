@@ -29,7 +29,9 @@ export type ClientMessage =
   | { type: 'start'; seed: number; speed?: number; /** Map id from src/map/index.ts (default 'europe'). */ map?: string; /** Computer countries' strength (default normal). */ difficulty?: Difficulty }
   | { type: 'intent'; intent: Intent }
   | { type: 'pause'; paused: boolean }
-  | { type: 'keepPlaying' };
+  | { type: 'keepPlaying' }
+  /** Solo only: how many rule steps run per clock tick (1 = normal, 2 = double speed). */
+  | { type: 'speed'; speed: number };
 
 export interface PlayerInfo {
   id: number;

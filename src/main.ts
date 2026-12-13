@@ -12,6 +12,7 @@ import { ClientState, formatAge, formatNumber } from './client/state';
 import { ICONS } from './client/icons';
 import { Goals } from './client/goals';
 import { Sound } from './client/sound';
+import { drawRadial, placeRadial, type RadialItem, type RadialSpec } from './client/radial';
 import { STYLE as pal } from './client/palette';
 import type { Relief } from './client/basemap';
 import { frameBegin, frameEnd, perfFlags, timed } from './client/perf';
@@ -167,6 +168,7 @@ async function start(): Promise<void> {
   $<HTMLButtonElement>('go').disabled = true;
   $('go').textContent = map.width * map.height > 400_000 ? 'Preparing the world…' : 'Preparing the match…';
   const solo = await connectSolo();
+  soloGame = true;
   await beginMatch(solo, mapId);
   // #fast in the address runs the clock faster, for testing.
   solo.send({ type: 'start', seed: Math.floor(Math.random() * 1e9), speed: location.hash === '#fast' ? 5 : 1, map: mapId, difficulty });
@@ -211,6 +213,7 @@ function showMatch(): void {
   matchShown = true;
   $('start').hidden = true;
   for (const el of ['topbar', 'cards', 'bottom', 'minibox', 'board']) $(el).hidden = false;
+  $('speed').hidden = !soloGame;
   goals = new Goals($('goals'), $('goallist'), $('alerts'), {
     buildCity: () => armBuild('city'),
     openResearch: () => { if ($('research').hidden !== false) $('erabtn').click(); },
@@ -257,11 +260,17 @@ function updateHud(): void {
     sound.setEra(me.era);
   }
   $('troops').textContent = formatNumber(me.troops);
-  $('troopcap').textContent = `/ ${formatNumber(me.cap)}`;
-  $('troopgrow').textContent = me.alive ? `+${formatNumber(Math.round(troopGrowth(me.troops, me.cap, false)))}/s` : '';
+  $('troopcap').textContent = formatNumber(me.cap);
+  const grow = me.alive ? Math.round(troopGrowth(me.troops, me.cap, false)) : 0;
+  const full = me.alive && me.troops >= me.cap * 0.995;
+  const grower = $('troopgrow');
+  grower.textContent = full ? 'Full' : `+${formatNumber(grow)}/s`;
+  grower.classList.toggle('full', full);
+  grower.classList.toggle('sending', !full && me.attacks.length > 0);
   $('troopbar').style.width = `${Math.min(100, (me.troops / me.cap) * 100)}%`;
   $('gold').textContent = formatNumber(me.gold);
   $('goldrate').textContent = `+${formatNumber(Math.round(me.goldRate))}/s`;
+  document.documentElement.style.setProperty('--you', state.players.get(state.you)?.color ?? '#3b7fd6');
   goals?.update(state, !!placing);
   goldReward(me.gold, me.goldRate);
 
@@ -297,6 +306,7 @@ function updateHud(): void {
     $('pause').classList.toggle('on', state.paused);
   }
   showRatio();
+  refreshTip();
 }
 
 let pausedShown: boolean | null = null;
@@ -309,7 +319,7 @@ function goldReward(gold: number, rate: number): void {
     const pop = document.createElement('span');
     pop.className = 'goldpop';
     pop.textContent = `+${formatNumber(Math.round(gain))}`;
-    $('gold').closest('.res')!.append(pop);
+    $('gold').closest('.pill')!.append(pop);
     setTimeout(() => pop.remove(), 1900);
   }
   lastGold = gold;
@@ -318,9 +328,9 @@ function goldReward(gold: number, rate: number): void {
 /** One chip per march of ours (click: look at it, cross: pull back) and one red chip per enemy march on us we can see. */
 function renderMarches(): void {
   const me = state.me!;
-  const ours = me.attacks.map((a) => `<span class="chip" data-tile="${a.tip}"><span class="ico">${ICONS[a.unit]}</span><b>${formatNumber(a.troops)}</b><span class="to">→ <em>${esc(a.target ? state.name(a.target).replace(/^The /, 'the ') : 'empty land')}</em> · ${a.taken} tiles</span><button class="x" data-retreat="${a.id}" title="Pull back: the march stops and most of its troops come home" aria-label="Pull back">✕</button></span>`);
+  const ours = me.attacks.map((a) => `<span class="chip" data-tile="${a.tip}"><span class="ico">${ICONS[a.unit]}</span><b>${formatNumber(a.troops)}</b><span class="to">${esc(a.target ? state.name(a.target) : 'Empty land')}</span><span class="tiles">${a.taken} tiles</span><button class="x" data-retreat="${a.id}" data-tip="Pull back|The march stops and most of its troops come home." aria-label="Pull back"><span class="ico">${ICONS.close}</span></button></span>`);
   const theirs = state.seen.filter((a) => a.target === state.you)
-    .map((a) => `<span class="chip enemy" data-tile="${a.tip}"><span class="ico">${ICONS.sword}</span><b>${formatNumber(a.troops)}</b><span class="to"><em>${esc(state.name(a.attacker))}</em> → us</span></span>`);
+    .map((a) => `<span class="chip enemy" data-tile="${a.tip}"><span class="ico">${ICONS.sword}</span><b>${formatNumber(a.troops)}</b><span class="to">${esc(state.name(a.attacker))} attacks us</span></span>`);
   const html = theirs.concat(ours).join('');
   const box = $('marches');
   if (box.dataset.html === html) return;
@@ -338,10 +348,20 @@ $('marches').addEventListener('click', (e) => {
 // ------------------------------------------------------------------ leaderboard
 
 let boardShort = false;
+let boardSort: 'land' | 'troops' = 'land';
 let boardAt = 0;
 const CROWN_SVG = '<svg viewBox="0 0 14 10"><path d="M1 9V3l3.2 3L7 1l2.8 5L13 3v6z" fill="#e4bd58" stroke="#6b4c12" stroke-width="0.9" stroke-linejoin="round"/></svg>';
 
-/** Realms ranked by land, as far as our news tells us; rivals' troops as last seen, with their age. */
+/** Troops we know a realm has: ours live, others as last seen (or -1 when never seen). */
+function knownTroops(id: number): number {
+  if (id === state.you) return state.me?.troops ?? 0;
+  return state.intel.get(id)?.troops ?? -1;
+}
+
+/**
+ * Realms ranked by land as far as our news tells us (or by troops), as OpenFront's table: one line
+ * each, the top four, a dashed line, the realm just above us, and us.
+ */
 function renderBoard(force = false): void {
   const now = performance.now();
   if (!force && now - boardAt < 500) return;
@@ -351,33 +371,35 @@ function renderBoard(force = false): void {
   ids.sort((a, b) => state.ownerCount[b] - state.ownerCount[a]);
   const leader = ids.find((id) => state.ownerCount[id] > 0) ?? 0;
   if (renderer) renderer.leader = leader;
-  const top = boardShort ? 3 : 8;
+  if (boardSort === 'troops') ids.sort((a, b) => knownTroops(b) - knownTroops(a));
   const youAt = ids.indexOf(state.you);
-  const shown = ids.slice(0, top);
   const row = (id: number, rank: number): string => {
     const p = state.players.get(id)!;
     const share = (state.ownerCount[id] / state.playable) * 100;
     let troops: string;
-    if (id === state.you) troops = `<span class="tr">${formatNumber(state.me?.troops ?? 0)}</span>`;
-    else {
+    if (id === state.you) {
+      const me = state.me;
+      const k = me && me.cap ? me.troops / me.cap : 0;
+      troops = `<span class="tr">${formatNumber(me?.troops ?? 0)}<span class="tb${k >= 0.995 ? ' full' : k > 0.85 ? ' near' : ''}"><span style="width:${Math.min(100, k * 100)}%"></span></span></span>`;
+    } else {
       const k = state.intel.get(id);
       const age = k ? (state.tick - k.tick) / 10 : 0;
-      troops = !k ? '<span class="tr none" title="Never seen: send scouts, or watch from a tower">?</span>'
+      troops = !k ? '<span class="tr none" data-tip="Never seen|Send scouts, or watch from a tower.">?</span>'
         : age < 2 ? `<span class="tr">${formatNumber(k.troops)}</span>`
-        : `<span class="tr old" title="Last seen ${formatAge(Math.round(age))} ago">${formatNumber(k.troops)}<small>${shortAge(age)}</small></span>`;
+        : `<span class="tr old" data-tip="Last seen ${formatAge(Math.round(age))} ago">${formatNumber(k.troops)}<small>${shortAge(age)}</small></span>`;
     }
-    // Under the name: the general who leads it, or what kind of realm it is.
-    const sub = id === state.you ? 'you' : p.general ?? (p.kind === 'tribe' ? 'tribe' : '');
-    return `<li data-id="${id}" class="${id === state.you ? 'you' : ''}"><span class="rk">${rank}</span><span class="sw" style="background:${p.color}"></span><span class="nm"><b>${id === leader ? CROWN_SVG : ''}${esc(state.name(id))}</b>${sub ? `<small>${esc(sub)}</small>` : ''}</span><span class="ld">${share.toFixed(share < 10 ? 1 : 0)}%</span>${troops}</li>`;
+    const tip = id === state.you ? 'Your realm' : p.general ? `${state.name(id)}|Led by ${p.general}.` : p.kind === 'tribe' ? `${state.name(id)}|A tribe.` : state.name(id);
+    return `<li data-id="${id}" class="${id === state.you ? 'you' : ''}" data-tip="${esc(tip)}"><span class="rk">${rank}</span><span class="nm"><span class="sw" style="background:${p.color}"></span>${id === leader ? CROWN_SVG : ''}<b>${esc(state.name(id))}</b></span><span class="ld">${share.toFixed(share < 10 ? 2 : 1)}%</span>${troops}</li>`;
   };
-  let html = shown.map((id, i) => row(id, i + 1)).join('');
-  if (youAt >= top) html += `<li class="gap"></li>${row(state.you, youAt + 1)}`;
+  let html: string;
+  if (youAt <= 4) html = ids.slice(0, 5).map((id, i) => row(id, i + 1)).join('');
+  else html = ids.slice(0, 4).map((id, i) => row(id, i + 1)).join('') + `<li class="gap"></li>${row(ids[youAt - 1], youAt)}${row(state.you, youAt + 1)}`;
   const box = $('boardrows');
   if (box.dataset.html !== html) { box.dataset.html = html; box.innerHTML = html; }
   // Our share in the header, from the same count as our row.
   const share = (state.ownerCount[state.you] / state.playable) * 100;
   $('land').textContent = `${share.toFixed(share < 1 ? 2 : 1)}%`;
-  $('landbar').style.width = `${Math.min(100, share)}%`;
+  $('landbar').style.width = `${Math.min(100, (share / 100) * 100)}%`;
 }
 function shortAge(sec: number): string {
   return sec < 60 ? `${Math.round(sec)}s` : `${Math.floor(sec / 60)}m`;
@@ -388,10 +410,16 @@ $('boardrows').addEventListener('click', (e) => {
 });
 $('boardtoggle').onclick = () => {
   boardShort = !boardShort;
-  $('boardtoggle').textContent = boardShort ? '+' : '–';
-  $('boardtoggle').title = boardShort ? 'Show more realms' : 'Show fewer realms';
-  renderBoard(true);
+  $('board').classList.toggle('short', boardShort);
+  $('boardtoggle').classList.toggle('on', !boardShort);
 };
+for (const b of document.querySelectorAll<HTMLButtonElement>('#boardhead .sort')) {
+  b.onclick = () => {
+    boardSort = b.dataset.sort as 'land' | 'troops';
+    for (const o of document.querySelectorAll('#boardhead .sort')) o.classList.toggle('on', o === b);
+    renderBoard(true);
+  };
+}
 /** Centres the map on the middle of what we know of a realm. */
 function lookAtRealm(id: number): void {
   if (!renderer) return;
@@ -414,7 +442,8 @@ function buildBuildButtons(): void {
   for (const b of BUILD_ORDER) {
     const btn = document.createElement('button');
     btn.dataset.b = b;
-    btn.innerHTML = `<kbd>${keys[b]}</kbd><span class="ico">${ICONS[b]}</span><span class="nm">${BUILD_INFO[b].name}</span><span class="pr"></span><span class="ct"></span>`;
+    btn.dataset.key = keys[b];
+    btn.innerHTML = `<span class="ico">${ICONS[b]}</span><kbd>${keys[b]}</kbd><span class="ct">0</span>`;
     btn.onclick = () => armBuild(placing === b ? null : b);
     box.append(btn);
   }
@@ -431,12 +460,13 @@ function renderBuilds(): void {
     const sig = `${cost}|${me.counts[b]}|${one}|${dear}|${placing === b}`;
     if (btn.dataset.sig === sig) continue;
     btn.dataset.sig = sig;
-    btn.querySelector('.pr')!.textContent = one ? 'Built' : formatNumber(cost);
-    btn.querySelector('.ct')!.textContent = me.counts[b] ? String(me.counts[b]) : '';
+    btn.querySelector('.ct')!.textContent = String(me.counts[b] ?? 0);
     btn.classList.toggle('dear', dear);
     btn.classList.toggle('on', placing === b);
     btn.disabled = one;
-    btn.title = `${BUILD_INFO[b].name}: ${BUILD_INFO[b].note}.${dear ? ` Needs ${formatNumber(cost)} gold (have ${formatNumber(me.gold)}).` : ' Then click our land.'}`;
+    // Tooltip as OpenFront's: name and key, what it does, price, how many we have.
+    btn.dataset.tip = `${BUILD_INFO[b].name} [${btn.dataset.key}]|${BUILD_INFO[b].note}.|${one ? 'Built (one is enough)' : `${formatNumber(cost)} gold${dear ? ` · have ${formatNumber(me.gold)}` : ''}`}|${me.counts[b] ?? 0} built${dear || one ? '' : ' · then click your land'}`;
+    btn.dataset.tipno = dear ? '1' : '';
   }
 }
 
@@ -467,10 +497,25 @@ function placeBuilding(tile: number, sx: number, sy: number): void {
 }
 
 function showRatio(): void {
-  $('ratioval').textContent = `${Math.round(ratio * 100)}%`;
-  $('ratiotroops').textContent = state.me ? `${formatNumber(Math.floor(state.me.troops * ratio))} troops` : '';
+  const pct = Math.round(ratio * 100);
+  $('ratioval').textContent = `${pct}%`;
+  $('ratiotroops').textContent = state.me ? formatNumber(Math.floor(state.me.troops * ratio)) : '';
   const input = $<HTMLInputElement>('ratio');
-  if (Number(input.value) !== Math.round(ratio * 100)) input.value = String(Math.round(ratio * 100));
+  if (Number(input.value) !== pct) input.value = String(pct);
+  // The slider's own track: filled up to the knob (the native input is invisible on top of it).
+  const at = ((pct - 5) / 95) * 100;
+  $('ratiofill').style.width = `${at}%`;
+  let knob = document.querySelector<HTMLElement>('.slider .knob');
+  if (!knob) { knob = document.createElement('span'); knob.className = 'knob'; $('ratiofill').parentElement!.append(knob); }
+  knob.style.left = `${at}%`;
+  // The piece of the troop bar the next click sends.
+  const me = state.me;
+  if (me && me.cap > 0) {
+    const have = Math.min(1, me.troops / me.cap), send = have * ratio;
+    const piece = $('troopsend');
+    piece.style.left = `${(have - send) * 100}%`;
+    piece.style.width = `${send * 100}%`;
+  }
 }
 
 function jumpTo(tile: number): void {
@@ -544,7 +589,9 @@ mini.addEventListener('pointerup', () => { miniDrag = false; });
 
 function showBanner(text: string, ms: number, spawn = false): void {
   const b = $('banner');
-  b.textContent = text;
+  // The start hint is a title and a line, as OpenFront's "Choose a starting location" pill.
+  if (spawn) b.innerHTML = `<b>Choose where to start</b><span>${esc(text)}</span>`;
+  else b.textContent = text;
   b.className = spawn ? 'spawn' : '';
   b.hidden = false;
   clearTimeout(bannerTimer);
@@ -608,7 +655,9 @@ function renderUnits(): void {
     b.setAttribute('aria-checked', String(u === unit));
     b.querySelector('.nm')!.textContent = unitName(u);
     const needs = UNITS[u].needs;
-    b.title = `${unitName(u)}: ${UNIT_HELP[u]}${!ok && needs ? ` Build ${needs === 'stables' ? 'stables' : 'a workshop'} first.` : ''}`;
+    const key = Object.entries(UNIT_KEYS).find(([, x]) => x === u)?.[0].toUpperCase() ?? '';
+    b.dataset.tip = `${unitName(u)} [${key}]|${UNIT_HELP[u]}${!ok && needs ? ` Build ${needs === 'stables' ? 'stables' : 'a workshop'} first.` : ''}`;
+    b.removeAttribute('title');
   }
 }
 
@@ -670,7 +719,10 @@ $('erabtn').onclick = () => { if (toggleSide('research')) renderResearch(); };
 
 let menuAt: { tile: number; sx: number; sy: number; sig: string; at: number } | null = null;
 let menuPressed = false;
-function closeMenu(): void { $('menu').hidden = true; menuAt = null; }
+/** The wheel's state between redraws: which outer ring is open, and whether Info is showing. */
+let wheelOpen: '' | 'build' = '';
+let wheelInfo = false;
+function closeMenu(): void { $('radial').hidden = true; menuAt = null; wheelOpen = ''; wheelInfo = false; }
 
 /** What an open menu shows; when it changes (new owner, gold, troops) the menu is drawn again (playtest #16). */
 function menuSig(tile: number): string {
@@ -683,10 +735,10 @@ function menuSig(tile: number): string {
 }
 /** Redraws an open menu at once when what it offers changed, and its numbers every 1.5 s. */
 function refreshMenu(): void {
-  if (!menuAt || $('menu').hidden || menuPressed) return;
+  if (!menuAt || $('radial').hidden || menuPressed) return;
   if (menuSig(menuAt.tile) !== menuAt.sig || performance.now() - menuAt.at > 1500) openMenu(menuAt.tile, menuAt.sx, menuAt.sy, true);
 }
-$('menu').addEventListener('pointerdown', () => { menuPressed = true; });
+$('radial').addEventListener('pointerdown', () => { menuPressed = true; });
 window.addEventListener('pointerup', () => { menuPressed = false; });
 
 /** Pieces of land where we hold ground, worked out at most once a second (land elsewhere is across the sea). */
@@ -785,94 +837,158 @@ function ping(x: number, y: number, text: string, bad = false): void {
   for (const old of document.querySelectorAll('.ping')) if (old !== el && document.querySelectorAll('.ping').length > 3) old.remove();
 }
 
+/**
+ * Right click (and a plain click on our own land) opens the wheel, as OpenFront's: the middle
+ * button gives the main order (march, sail, or recall archers), Info sits on top, Close on the
+ * right, Build or Sail on the left, archers or scouts below. Build opens an outer ring.
+ */
 function openMenu(tile: number, sx: number, sy: number, refresh = false): void {
-  const menu = $('menu');
+  const el = $('radial');
   const me = state.me;
   if (!me || !me.alive) return;
-  const town = map.nearestTown(tile);
   if (!map.isLand(tile)) {
-    if (map.terrain[tile] === CUT_OFF) { showBanner('A far island. Our ships cannot land there.', 2500); }
+    if (map.terrain[tile] === CUT_OFF) showBanner('A far island. Our ships cannot land there.', 2500);
     closeMenu();
     return;
   }
+  if (!refresh) { wheelOpen = ''; wheelInfo = false; }
+  const town = map.nearestTown(tile);
   const o = state.owner[tile];
   const seen = state.time[tile] >= 0;
   const live = state.live[tile] === 1;
   const age = live ? 'seen live' : seen ? `news ${formatAge(state.ageSec(tile))} old` : 'never seen';
-  let html: string;
   const troops = Math.floor(me.troops * ratio);
+  const pct = `${Math.round(ratio * 100)}%`;
+  const info: RadialItem = { id: 'info', icon: 'info', tip: 'Info|Who holds this land and what we know of them.' };
+  const close: RadialItem = { id: 'close', icon: 'close', kind: 'close', tip: 'Close|Or press Esc, or click the map.' };
+  let spec: RadialSpec;
   if (seen && o === state.you) {
     const post = me.posts.find((p) => map.dist(p.tile, tile) <= 3);
     // Buildings need room: the rules refuse a spot near any other building (playtest #25).
     const crowded = state.buildings.some((b) => map.dist(b.tile, tile) < BUILDING_GAP);
-    const builds = BUILD_ORDER.map((b) => {
-      const cost = me.costs[b];
-      const have = me.counts[b];
-      const one = (b === 'stables' || b === 'workshop') && have > 0;
-      return `<button data-act="build" data-b="${b}" ${one || crowded || me.gold < cost ? 'disabled' : ''} title="${esc(crowded ? 'Too close to another building' : BUILD_INFO[b].note)}">
-        <span class="top"><span class="ico">${ICONS[b]}</span>${BUILD_INFO[b].name}</span>
-        <span class="cost">${one ? 'Built' : me.gold < cost ? `${formatNumber(cost)} gold (have ${formatNumber(me.gold)})` : `${formatNumber(cost)} gold`}</span></button>`;
-    }).join('');
-    html = `<div class="head"><b>Our land near ${esc(town)}</b><span>${groundName(tile)}${age}</span></div>
-      ${post
-        ? `<button data-act="recall"><span class="ico">${ICONS.recall}</span>Recall archers<span class="cost">${formatNumber(post.troops)} troops</span></button>`
-        : ''}
-      <button data-act="post" ${troops < MIN_POST_TROOPS && !post ? 'disabled' : ''}><span class="ico">${ICONS.archers}</span>${post ? 'Send more archers here' : `Post ${esc(unitName('archers').toLowerCase())} here`}<span class="cost">${formatNumber(troops)} troops (${Math.round(ratio * 100)}%)</span></button>
-      <div class="note">Enemies attacking near the post lose twice the troops.</div>
-      <div class="sect">Build${crowded ? '<span class="why">too close to another building</span>' : ''}</div>
-      <div class="row2">${builds}</div>`;
+    const keys = Object.fromEntries(Object.entries(BUILD_KEYS).map(([k, b]) => [b, k.toUpperCase()]));
+    const postOff = troops < MIN_POST_TROOPS && !post;
+    spec = {
+      title: 'Our land', sub: `near ${town} · ${groundName(tile)}${age}`,
+      info: wheelInfo ? [`${formatNumber(me.troops)} troops · ${formatNumber(me.gold)} gold`, `${me.posts.length} archer post${me.posts.length === 1 ? '' : 's'} · ${state.buildings.filter((b) => b.owner === state.you).length} buildings`] : undefined,
+      centre: post ? { id: 'recall', icon: 'recall', kind: 'calm', tip: `Recall archers|The post's troops come home.|${formatNumber(post.troops)} troops` } : null,
+      ring: [
+        info, close,
+        { id: 'post', icon: 'archers', off: postOff, tip: `${post ? 'More archers here' : 'Post archers here'}|Enemies attacking near the post lose twice the troops.|${formatNumber(troops)} troops (${pct})${postOff ? `|Needs at least ${formatNumber(MIN_POST_TROOPS)} troops` : ''}` },
+        { id: 'build', icon: 'build', kind: 'build', tip: `Build|${crowded ? 'Too close to another building here: pick a spot further away.' : 'Pick a building for this spot. Or press Z X C V B N, then click your land.'}` },
+      ],
+      openId: wheelOpen || undefined,
+    };
+    if (wheelOpen === 'build') {
+      spec.outer = BUILD_ORDER.map((b) => {
+        const cost = me.costs[b];
+        const one = (b === 'stables' || b === 'workshop') && me.counts[b] > 0;
+        const dear = !one && me.gold < cost;
+        const coastNeeded = b === 'port' && !onCoast(tile);
+        return { id: `b:${b}`, icon: b, off: one || dear || crowded || coastNeeded, no: dear,
+          tip: `${BUILD_INFO[b].name} [${keys[b]}]|${BUILD_INFO[b].note}.|${one ? 'Built (one is enough)' : `${formatNumber(cost)} gold${dear ? ` · have ${formatNumber(me.gold)}` : ''}`}|${crowded ? 'Too close to another building' : coastNeeded ? 'Ports go on the coast' : `${me.counts[b] ?? 0} built`}` };
+      });
+    }
   } else {
     const who = !seen ? 'Unexplored land' : o === 0 ? 'Empty land' : state.name(o);
     const p = o ? state.players.get(o) : undefined;
-    const general = p?.general ? `<div class="general"><b>Led by ${esc(p.general)}.</b> ${esc(p.tactic ?? '')}</div>` : '';
     const marchUnit = marchUnitFor(me);
-    const verb = !seen ? 'March into the unknown' : o === 0 ? 'Settle this land' : `Attack ${state.name(o).replace(/^The /, 'the ')}`;
+    const uname = unitName(marchUnit).toLowerCase();
     const gold = Math.ceil((troops / 1000) * UNITS[marchUnit].goldPer1000);
-    const scoutBtn = `<button data-act="scout" ${me.gold < SCOUT_GOLD ? 'disabled' : ''}><span class="ico">${ICONS.scouts}</span>Send ${esc(unitName('scouts').toLowerCase())} here<span class="cost">${SCOUT_GOLD} gold</span></button>`;
+    const goldLine = `${formatNumber(troops)} ${uname} (${pct})${gold ? ` · ${formatNumber(gold)} gold` : ''}`;
     const bySea = acrossSea(tile), why = bySea ? shipProblem(troops) : '';
-    const attackBtn = bySea
-      ? `<button data-act="sail" data-u="${marchUnit}" ${why || gold > me.gold ? 'disabled' : ''} title="${esc(why || 'A ship takes the troops from our nearest port')}"><span class="ico">${ICONS.port}</span>Sail here${why ? '' : ` and ${!seen || o === 0 ? 'land' : 'attack'}`}<span class="cost">${why ? esc(why) : `${formatNumber(troops)} ${esc(unitName(marchUnit).toLowerCase())}${gold ? ` · ${formatNumber(gold)} gold` : ''}`}</span></button>`
-      : `<button data-act="attack" data-u="${marchUnit}" ${gold > me.gold ? 'disabled' : ''}><span class="ico">${ICONS[marchUnit]}</span>${esc(verb)}<span class="cost">${formatNumber(troops)} ${esc(unitName(marchUnit).toLowerCase())}${gold ? ` · ${formatNumber(gold)} gold` : ''}</span></button>`;
+    const verb = !seen ? 'March into the unknown' : o === 0 ? 'Settle this land' : `Attack ${state.name(o).replace(/^The /, 'the ')}`;
+    const swap = unit === 'archers' ? 'Archers guard our own land; this march uses infantry.' : !me.units[unit] ? `No ${unitName(unit).toLowerCase()} yet; this march uses infantry.` : '';
+    const centre: RadialItem = bySea
+      ? { id: 'sail', icon: 'port', off: !!why || gold > me.gold, no: gold > me.gold, tip: `Sail here|${why || 'A ship takes the troops from our nearest port.'}|${goldLine}` }
+      : { id: 'attack', icon: marchUnit, off: troops < 1 || gold > me.gold, no: gold > me.gold, tip: `${verb}|${swap || 'Or just left-click the land.'}|${goldLine}${gold > me.gold ? ` · have ${formatNumber(me.gold)}` : ''}` };
     // Coast on our own side of the sea can also be reached by ship, past whatever lies between.
-    const coastal = !bySea && portCount() > 0 && (() => { let c = false; map.forNeighbors(tile, (n) => { if (!map.isLand(n)) c = true; }); return c; })();
-    const coastWhy = coastal ? shipProblem(troops) : '';
-    const coastSail = coastal
-      ? `<button data-act="sail" data-u="${marchUnit}" ${coastWhy || gold > me.gold ? 'disabled' : ''} title="${esc(coastWhy || 'A ship takes the troops along the coast from our nearest port')}"><span class="ico">${ICONS.port}</span>Sail here<span class="cost">${coastWhy ? esc(coastWhy) : `${formatNumber(troops)} ${esc(unitName(marchUnit).toLowerCase())}`}</span></button>`
-      : '';
-    const note = unit === 'archers'
-      ? 'Archers guard our own land; this march uses infantry.'
-      : !me.units[unit] ? `No ${unitName(unit).toLowerCase()} yet; this march uses infantry.`
-      : '';
-    html = `<div class="head"><b>${esc(who)}</b><span>near ${esc(town)} · ${groundName(tile)}${age}</span></div>${general}
-      ${unit === 'scouts' ? scoutBtn + attackBtn : attackBtn + scoutBtn}${coastSail}
-      ${note ? `<div class="note">${esc(note)}</div>` : ''}`;
+    const coastal = !bySea && onCoast(tile);
+    const coastWhy = bySea ? 'Across the sea: the middle button sails.' : !coastal ? 'Ships land only on the coast.' : shipProblem(troops);
+    const known = o ? knownTroops(o) : -1;
+    const k = o ? state.intel.get(o) : undefined;
+    const intelAge = k ? Math.round((state.tick - k.tick) / 10) : 0;
+    spec = {
+      title: who, sub: `near ${town} · ${groundName(tile)}${age}`,
+      info: wheelInfo ? [
+        ...(p?.general ? [`Led by ${p.general}. ${p.tactic ?? ''}`.trim()] : []),
+        ...(o ? [`Troops ${known >= 0 ? `${formatNumber(known)}${intelAge >= 2 ? `, seen ${formatAge(intelAge)} ago` : ''}` : 'not seen yet'}`] : []),
+        ...(o && p ? [`${p.kind === 'tribe' ? 'Tribe: weak, easy to take' : 'Country: strong, has a general'}`] : []),
+        ...(!o ? [seen ? 'Nobody holds it. Settling costs troops only.' : 'Nobody has seen it. Send scouts or march in.'] : []),
+      ] : undefined,
+      centre,
+      ring: [
+        info, close,
+        { id: 'scout', icon: 'scouts', off: me.gold < SCOUT_GOLD, no: me.gold < SCOUT_GOLD, tip: `Send scouts here|They ride out, look around and report back.|${SCOUT_GOLD} gold${me.gold < SCOUT_GOLD ? ` · have ${formatNumber(me.gold)}` : ''}` },
+        { id: 'sail', icon: 'port', off: !!coastWhy || gold > me.gold, tip: `Sail here|${coastWhy || 'A ship takes the troops along the coast from our nearest port.'}${coastWhy ? '' : `|${goldLine}`}` },
+      ],
+    };
   }
-  menu.innerHTML = html;
-  menu.hidden = false;
+  const hovered = tipFor?.closest('#radial') ? tipFor.dataset.id : undefined;
+  drawRadial(el, spec, !refresh);
+  el.hidden = false;
+  // The piece under the mouse was drawn anew: its tooltip follows the new one.
+  if (hovered) { const n = el.querySelector<HTMLElement>(`[data-id="${hovered}"]`); if (n && n !== tipFor) { tipFor = n; showTip(n); } }
+  if (!refresh) placeRadial(el, sx, sy);
   menuAt = { tile, sx, sy, sig: menuSig(tile), at: performance.now() };
   $('hoverbar').hidden = true;
-  if (!refresh) {
-    const w = menu.offsetWidth, h = menu.offsetHeight;
-    menu.style.left = `${Math.min(window.innerWidth - w - 8, sx + 10)}px`;
-    menu.style.top = `${Math.min(window.innerHeight - h - 8, sy + 10)}px`;
-  }
-  menu.querySelectorAll<HTMLButtonElement>('button[data-act]').forEach((b) => {
-    b.onclick = () => {
-      const act = b.dataset.act!;
-      // The order names the owner this menu showed; land never seen is a march into the unknown.
-      sound.play(act === 'attack' ? 'march' : act === 'sail' ? 'sail' : act === 'build' ? 'build' : 'click');
-      if (act === 'attack') conn?.send({ type: 'intent', intent: { type: 'attack', tile, ratio, unit: b.dataset.u as UnitType, ...(seen ? { expect: o } : {}) } });
-      else if (act === 'sail') conn?.send({ type: 'intent', intent: { type: 'sail', tile, ratio, unit: b.dataset.u as UnitType, ...(seen ? { expect: o } : {}) } });
-      else if (act === 'scout') conn?.send({ type: 'intent', intent: { type: 'scout', tile } });
-      else if (act === 'post') conn?.send({ type: 'intent', intent: { type: 'post', tile, ratio } });
-      else if (act === 'recall') {
-        const post = state.me?.posts.find((p) => map.dist(p.tile, tile) <= 3);
-        if (post) conn?.send({ type: 'intent', intent: { type: 'recall', post: post.id } });
-      } else conn?.send({ type: 'intent', intent: { type: 'build', tile, building: b.dataset.b as BuildingType } });
-      closeMenu();
-    };
-  });
 }
+
+/** Land next to water (map.forNeighbors steps over land only, so the four sides are checked here). */
+function onCoast(tile: number): boolean {
+  const x = tile % map.width, y = (tile / map.width) | 0;
+  for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+    const nx = x + dx, ny = y + dy;
+    if (nx >= 0 && ny >= 0 && nx < map.width && ny < map.height && !map.isLand(ny * map.width + nx)) return true;
+  }
+  return false;
+}
+
+/** What a piece of the wheel does when clicked. */
+function wheelPick(id: string): void {
+  if (!menuAt) return;
+  const { tile, sx, sy } = menuAt;
+  const me = state.me;
+  if (!me) return;
+  if (id === 'close') { closeMenu(); return; }
+  if (id === 'info') { wheelInfo = !wheelInfo; openMenu(tile, sx, sy, true); return; }
+  if (id === 'build') { wheelOpen = wheelOpen === 'build' ? '' : 'build'; sound.play('click'); openMenu(tile, sx, sy, true); return; }
+  const o = state.owner[tile], seen = state.time[tile] >= 0;
+  const troops = Math.floor(me.troops * ratio);
+  const name = !seen ? 'the unknown' : o === 0 ? 'empty land' : state.name(o).replace(/^The /, 'the ');
+  if (id.startsWith('b:')) {
+    const b = id.slice(2) as BuildingType;
+    conn?.send({ type: 'intent', intent: { type: 'build', tile, building: b } });
+    sound.play('build');
+    ping(sx, sy, `${BUILD_INFO[b].name} going up · ${formatNumber(me.costs[b])} gold`);
+  } else if (id === 'attack' || id === 'sail') {
+    // The order names the owner the wheel showed; land never seen is a march into the unknown.
+    const u = marchUnitFor(me);
+    conn?.send({ type: 'intent', intent: { type: id, tile, ratio, unit: u, ...(seen ? { expect: o } : {}) } });
+    sound.play(id === 'sail' ? 'sail' : 'march');
+    const verb = id === 'sail' ? `Ship sails to ${name}` : !seen ? 'Into the unknown' : o === 0 ? 'Settling' : `Attacking ${name}`;
+    ping(sx, sy, `${verb} · ${formatNumber(troops)} ${unitName(u).toLowerCase()}`);
+  } else if (id === 'scout') {
+    conn?.send({ type: 'intent', intent: { type: 'scout', tile } });
+    sound.play('click');
+    ping(sx, sy, `Scouts ride to ${name}`);
+  } else if (id === 'post') {
+    conn?.send({ type: 'intent', intent: { type: 'post', tile, ratio } });
+    sound.play('click');
+    ping(sx, sy, `Archers take post · ${formatNumber(troops)} troops`);
+  } else if (id === 'recall') {
+    const post = me.posts.find((p) => map.dist(p.tile, tile) <= 3);
+    if (post) conn?.send({ type: 'intent', intent: { type: 'recall', post: post.id } });
+    sound.play('click');
+    ping(sx, sy, 'Archers come home');
+  }
+  closeMenu();
+}
+$('radial').addEventListener('click', (e) => {
+  const g = (e.target as Element).closest<SVGGElement>('[data-id]');
+  if (!g || g.classList.contains('off')) return;
+  wheelPick(g.dataset.id!);
+});
 
 function setRatio(r: number): void {
   // The rules never send less than 5%, so the slider does not offer less (playtest #15).
@@ -885,6 +1001,33 @@ ratioInput.addEventListener('input', () => setRatio(Number(ratioInput.value) / 1
 ratioInput.addEventListener('change', () => ratioInput.blur());
 ratioInput.addEventListener('pointerup', () => ratioInput.blur());
 $('pause').onclick = () => conn?.send({ type: 'pause', paused: !state.paused });
+/** Solo games can run at double speed (OpenFront's fast-forward); multiplayer hides the button. */
+let soloGame = false;
+let gameSpeed = 1;
+$('speed').onclick = () => {
+  gameSpeed = gameSpeed === 1 ? 2 : 1;
+  conn?.send({ type: 'speed', speed: gameSpeed });
+  const b = $('speed');
+  b.classList.toggle('on', gameSpeed > 1);
+  b.innerHTML = `<span class="ico">${ICONS.fast}</span>${gameSpeed > 1 ? '<span class="x2">2×</span>' : ''}`;
+  b.dataset.tip = gameSpeed > 1 ? 'Game speed|Double speed. Click for normal.' : 'Game speed|Normal. Click for double speed.';
+  refreshTip();
+};
+$('fullbtn').onclick = () => {
+  if (document.fullscreenElement) void document.exitFullscreen();
+  else void document.documentElement.requestFullscreen?.().catch(() => showBanner('Your browser did not allow full screen.', 2500));
+};
+/** Leave asks twice, on the button itself: the first click turns it red for three seconds. */
+let leaveArmed = 0;
+$('leavebtn').onclick = () => {
+  const b = $('leavebtn');
+  if (performance.now() - leaveArmed < 3000) { location.reload(); return; }
+  leaveArmed = performance.now();
+  b.classList.add('danger');
+  b.dataset.tip = 'Leave the match?|Click again to leave. The match ends.';
+  refreshTip();
+  setTimeout(() => { b.classList.remove('danger'); b.dataset.tip = 'Leave the match|Click twice.'; }, 3000);
+};
 
 // ------------------------------------------------------------------ input
 
@@ -951,8 +1094,8 @@ window.addEventListener('keydown', (e) => {
   if ((e.key === 'm' || e.key === 'M') && !e.ctrlKey && !e.metaKey) { sound.start(); sound.toggle(); }
 });
 document.addEventListener('pointerdown', (e) => {
-  const menu = $('menu');
-  if (!menu.hidden && !menu.contains(e.target as Node) && e.target !== canvas) closeMenu();
+  const wheel = $('radial');
+  if (!wheel.hidden && !wheel.contains(e.target as Node) && e.target !== canvas) closeMenu();
 });
 
 /** Rough ground makes attacks cost more, so the menu and tooltip name it. Plains say nothing. */
@@ -963,43 +1106,54 @@ function groundName(t: number): string {
 
 let hoverTile = -1;
 
-/** The bar at the top centre: whose land is under the cursor, their troops as last seen, and what a click does. */
+/**
+ * The bar at the top centre, as OpenFront's player bar: the holder's crest and name, what kind of
+ * realm it is, then chips: troops as last seen, land, the buildings we know of, the ground. For our
+ * own land: our troops against our limit and our gold. No "click to" text, only a warning chip
+ * when a click would fail (no port, no gold).
+ */
 function updateHover(t: number): void {
   const bar = $('hoverbar');
-  if (t < 0 || !map.isLand(t) || state.phase === 'spawn' || !$('menu').hidden) { bar.hidden = true; return; }
+  if (t < 0 || !map.isLand(t) || state.phase === 'spawn' || !$('radial').hidden) { bar.hidden = true; return; }
   const seen = state.time[t] >= 0;
   const o = seen ? state.owner[t] : 0;
   const p = o ? state.players.get(o) : undefined;
-  const kind = !p ? '' : o === state.you ? '' : p.kind === 'tribe' ? 'Tribe' : p.kind === 'human' ? 'Player' : p.general ? `Led by ${p.general}` : 'Country';
+  const mine = o === state.you;
+  const kind = !p || mine ? '' : p.kind === 'tribe' ? 'Tribe' : p.kind === 'human' ? 'Player' : p.general ? `Country · led by ${p.general}` : 'Country';
   const who = !seen ? 'Never seen' : o === 0 ? 'Empty land' : state.name(o);
-  const age = state.live[t] ? 'seen live' : seen ? `news ${formatAge(state.ageSec(t))} old` : 'in the mist';
-  let nums = '';
-  if (o) {
-    let troops = '';
-    if (o === state.you) troops = formatNumber(state.me?.troops ?? 0);
-    else {
-      const k = state.intel.get(o);
-      const a = k ? (state.tick - k.tick) / 10 : 0;
-      troops = !k ? '<span class="old">not seen yet</span>' : a < 2 ? formatNumber(k.troops) : `${formatNumber(k.troops)} <span class="old">${formatAge(Math.round(a))} ago</span>`;
-    }
-    const share = (state.ownerCount[o] / state.playable) * 100;
-    nums = `<span class="t"><span class="ico">${ICONS.troops}</span>${troops}</span><span class="l"><span class="ico">${ICONS.land}</span>${share.toFixed(share < 1 ? 2 : 1)}%</span>`;
-  }
+  const live = state.live[t] === 1;
+  const age = live ? '<span class="age live"><i></i>Live</span>' : seen ? `<span class="age"><i></i>News ${esc(formatAge(state.ageSec(t)))} old</span>` : '<span class="age"><i></i>In the mist</span>';
+  const chips: string[] = [];
   const me = state.me;
-  let hint = '';
+  if (mine && me) {
+    const k = me.cap ? Math.min(1, me.troops / me.cap) : 0;
+    chips.push(`<span class="chipx meter"><span class="fill" style="width:${k * 100}%"></span><b>${formatNumber(me.troops)}</b><span class="ico">${ICONS.troops}</span><span>${formatNumber(me.cap)}</span></span>`);
+    chips.push(`<span class="chipx gold"><span class="ico">${ICONS.gold}</span>${formatNumber(me.gold)}</span>`);
+  } else if (o) {
+    const k = state.intel.get(o);
+    const a = k ? (state.tick - k.tick) / 10 : 0;
+    chips.push(`<span class="chipx troops"><span class="ico">${ICONS.troops}</span>${!k ? '<span class="old">not seen yet</span>' : a < 2 ? formatNumber(k.troops) : `${formatNumber(k.troops)} <span class="old">${esc(formatAge(Math.round(a)))} ago</span>`}</span>`);
+  }
+  if (o) {
+    const share = (state.ownerCount[o] / state.playable) * 100;
+    chips.push(`<span class="chipx land"><span class="ico">${ICONS.land}</span>${share.toFixed(share < 1 ? 2 : 1)}%</span>`);
+    const counts = new Map<string, number>();
+    for (const b of state.buildings) if (b.owner === o) counts.set(b.type, (counts.get(b.type) ?? 0) + 1);
+    // Only the buildings they have (OpenFront lists every kind; six zeros crowd the bar).
+    for (const b of BUILD_ORDER) if (counts.get(b)) chips.push(`<span class="chipx bld" title="${BUILD_INFO[b].name}"><span class="ico">${ICONS[b]}</span>${counts.get(b)}</span>`);
+  }
+  const ground = groundName(t).replace(' · ', '');
+  if (ground) chips.push(`<span class="chipx ground">${esc(ground[0].toUpperCase() + ground.slice(1))}</span>`);
+  if (!o) chips.push(`<span class="chipx ground">near ${esc(map.nearestTown(t))}</span>`);
+  // Only a warning when a click here would not work, or the hint while placing a building.
   if (me?.alive && state.phase === 'playing') {
-    const troops = formatNumber(Math.floor(me.troops * ratio));
-    if (placing) hint = seen && o === state.you ? `Click: build a ${BUILD_INFO[placing].name.toLowerCase()} here (${formatNumber(me.costs[placing])} gold)` : 'Pick a spot on our own land · right click to cancel';
-    else hint = seen && o === state.you
-      ? (unit === 'archers' ? `Click: post ${troops} archers here` : 'Click: build here · right click: more')
-      : unit === 'scouts' ? `Click: send scouts (${SCOUT_GOLD} gold)`
-      : acrossSea(t) ? (shipProblem(Math.floor(me.troops * ratio)) || `Click: sail with ${troops} ${unitName(marchUnitFor(me)).toLowerCase()}`)
-      : `Click: ${!seen ? 'march in' : o === 0 ? 'settle' : 'attack'} with ${troops} ${unitName(marchUnitFor(me)).toLowerCase()}`;
+    const troops = Math.floor(me.troops * ratio);
+    if (placing) chips.push(`<span class="chipx ${mine ? 'hint' : 'warn'}">${mine ? `Click: build a ${BUILD_INFO[placing].name.toLowerCase()} here` : 'Pick a spot on your own land'}</span>`);
+    else if (!mine && unit !== 'scouts' && acrossSea(t)) { const why = shipProblem(troops); if (why) chips.push(`<span class="chipx warn">${esc(why)}</span>`); }
   }
   // The holder's crest; plain for empty land, a question mark for land never seen.
   const color = p ? p.color : seen ? 'rgba(230,224,210,0.45)' : 'rgba(230,224,210,0.22)';
-  const html = `<span class="sw" style="background:${color}">${seen ? '' : '?'}</span><span class="who">${esc(who)}${kind ? `<small>${esc(kind)}</small>` : ''}</span><span class="nums">${nums}</span>`
-    + `<span class="where">${esc(`${groundName(t)}near ${map.nearestTown(t)} · ${age}`)}${hint ? ` · <b>${esc(hint)}</b>` : ''}</span>`;
+  const html = `<span class="sw" style="background:${color}">${seen ? '' : '?'}</span><div class="h1"><span class="who">${esc(who)}</span>${kind ? `<span class="kind">${esc(kind)}</span>` : ''}${age}</div><div class="h2">${chips.join('')}</div>`;
   if (bar.dataset.html !== html) { bar.dataset.html = html; bar.innerHTML = html; }
   bar.classList.toggle('build', !!placing);
   bar.hidden = false;
@@ -1010,18 +1164,21 @@ function updateHover(t: number): void {
 function placeHoverBar(bar: HTMLElement): void {
   const b = $('board').getBoundingClientRect(), c = $('topbar').getBoundingClientRect();
   const left = $('board').hidden ? 0 : b.right, right = $('topbar').hidden ? innerWidth : c.left;
-  const free = right - left - 24;
+  const free = right - left - 16;
   const key = `${Math.round(left)},${Math.round(right)}`;
   if (bar.dataset.place === key) return;
   bar.dataset.place = key;
-  if (free >= 440) {
-    bar.style.top = '12px';
+  // Flush to the top edge between the corner panels (OpenFront); on narrow screens under the top bar.
+  if (free >= 420) {
+    bar.style.top = '0';
     bar.style.left = `${(left + right) / 2}px`;
-    bar.style.maxWidth = `${Math.min(680, free)}px`;
+    bar.style.maxWidth = `${Math.min(700, free)}px`;
+    bar.style.borderRadius = '0 0 8px 8px';
   } else {
-    bar.style.top = '62px';
-    bar.style.left = '50%';
-    bar.style.maxWidth = `${Math.min(640, innerWidth - 2 * 310)}px`;
+    bar.style.top = '46px';
+    bar.style.left = `${(left + innerWidth) / 2}px`;
+    bar.style.maxWidth = `${Math.min(640, innerWidth - left - 16)}px`;
+    bar.style.borderRadius = '8px';
   }
 }
 
@@ -1039,4 +1196,54 @@ function esc(s: string): string {
 }
 
 const booted = boot();
-initLobby((c, id, diff) => { difficulty = diff ?? DEFAULT_DIFFICULTY; void beginMatch(c, id); });
+initLobby((c, id, diff) => { difficulty = diff ?? DEFAULT_DIFFICULTY; soloGame = false; void beginMatch(c, id); });
+
+// ------------------------------------------------------------------ tooltips
+
+/**
+ * One tooltip for the whole screen, as OpenFront's build bar has: hover anything with data-tip
+ * ("Name|what it does|price|note") and it shows above (or below, near the top edge) after a moment.
+ */
+let tipFor: HTMLElement | null = null;
+let tipTimer = 0;
+function showTip(el: HTMLElement): void {
+  const raw = el.dataset.tip;
+  const tip = $('tip');
+  if (!raw) { tip.hidden = true; return; }
+  const [name, desc, cost, note] = raw.split('|');
+  const key = name.match(/^(.*) \[(.+)\]$/);
+  tip.innerHTML = `<b>${esc(key ? key[1] : name)}${key ? `<kbd>${esc(key[2])}</kbd>` : ''}</b>`
+    + (desc ? `<span class="d">${esc(desc)}</span>` : '')
+    + (cost ? `<span class="c${el.dataset.tipno ? ' no' : ''}">${/gold/.test(cost) ? `<span class="ico">${ICONS.gold}</span>` : ''}${esc(cost)}</span>` : '')
+    + (note ? `<span class="n">${esc(note)}</span>` : '');
+  tip.hidden = false;
+  const r = el.getBoundingClientRect(), w = tip.offsetWidth, h = tip.offsetHeight;
+  const wheel = el.closest<HTMLElement>('#radial');
+  if (wheel) {
+    // Beside the wheel, on the side of the piece, so it never covers the other pieces.
+    const cx = parseFloat(wheel.style.left);
+    const reach = wheel.querySelector('.seg[data-id^="b:"]') ? 150 : 100;
+    const right = r.left + r.width / 2 >= cx - 4 ? cx + reach + w + 6 < innerWidth : cx - reach - w - 6 < 0;
+    tip.style.left = `${right ? cx + reach : cx - reach - w}px`;
+    tip.style.top = `${Math.max(6, Math.min(innerHeight - h - 6, r.top + r.height / 2 - h / 2))}px`;
+    return;
+  }
+  const below = r.top < innerHeight / 2;
+  tip.style.left = `${Math.max(6, Math.min(innerWidth - w - 6, r.left + r.width / 2 - w / 2))}px`;
+  tip.style.top = `${below ? r.bottom + 8 : r.top - h - 8}px`;
+}
+document.addEventListener('mouseover', (e) => {
+  const el = (e.target as HTMLElement).closest<HTMLElement>('[data-tip]');
+  if (el === tipFor) return;
+  tipFor = el;
+  clearTimeout(tipTimer);
+  if (!el) { $('tip').hidden = true; return; }
+  // Moving between tooltips of one bar shows the next at once; the first waits a moment.
+  if (!$('tip').hidden || el.closest('#radial')) showTip(el);
+  else tipTimer = window.setTimeout(() => { if (tipFor === el) showTip(el); }, 280);
+});
+document.addEventListener('pointerdown', () => { clearTimeout(tipTimer); $('tip').hidden = true; tipFor = null; }, true);
+/** A tooltip whose text changed while it is up (prices, counts) is redrawn. */
+function refreshTip(): void {
+  if (tipFor && !$('tip').hidden && document.contains(tipFor)) showTip(tipFor);
+}

@@ -11,41 +11,51 @@
   <canvas id="map"></canvas>
   <canvas id="overlay"></canvas>
 
-  <!-- Top left: the realms, ranked by land as far as our news tells us, and the goals under them. -->
+  <!-- Top left, flush in the corner (as in OpenFront): the realms ranked by land as far as our news tells us, then the goals. -->
   <div id="leftcol">
   <aside id="board" class="panel" hidden>
     <div class="bh">
-      <span class="ttl">Realms</span>
-      <span class="win" id="land" title="Share of the map you hold, as far as your news tells you. 80% wins.">0%</span>
-      <button id="boardtoggle" class="mini" title="Show fewer realms" aria-label="Show fewer realms">–</button>
+      <button id="boardtoggle" class="hbtn on" data-tip="Leaderboard|Show or hide the realms." aria-label="Show or hide the realms"><span class="ico" data-ico="board"></span></button>
+      <span class="win" id="land" data-tip="Your land|Share of the map you hold. 80% wins the match.">0%</span>
+      <span class="goal"><span class="bar"><span id="landbar"></span><i></i></span><span class="sub">80% wins</span></span>
     </div>
-    <div class="goal"><span class="bar"><span id="landbar"></span><i></i></span><span class="sub">80% wins</span></div>
+    <div class="thead" id="boardhead">
+      <span class="rk">#</span>
+      <span class="nm" data-tip="Realm|Countries, tribes and you."><span class="ico" data-ico="person"></span></span>
+      <button class="ld sort on" data-sort="land" data-tip="Land|Share of the map, as far as your news tells you. Click to sort."><span class="ico" data-ico="land"></span></button>
+      <button class="tr sort" data-sort="troops" data-tip="Troops|Yours live, others as last seen. Click to sort."><span class="ico" data-ico="troops"></span></button>
+    </div>
     <ol id="boardrows"></ol>
   </aside>
   <section id="goals" class="panel" hidden aria-label="Goals">
-    <div class="gh">Goals</div>
+    <div class="gh"><span class="ico" data-ico="star"></span>Goals</div>
     <ol id="goallist"></ol>
   </section>
   </div>
 
-  <!-- Top centre: what is under the cursor. -->
+  <!-- Top centre, flush to the top edge: who holds the land under the cursor. -->
   <div id="hoverbar" class="panel" hidden></div>
 
   <!-- Under the top right: what needs doing now (click one to do it). -->
   <div id="alerts" hidden></div>
 
-  <!-- Top right: time, research, news, help, pause. -->
+  <!-- Top right, flush in the corner: peace, riders, clock, research, news, then speed, sound, pause, map key, full screen, leave. -->
   <header id="topbar" class="panel" hidden>
-    <div class="stat peace" id="peace" hidden title="Countries leave you alone for the first two minutes. Tribes do not wait."></div>
-    <div class="stat riders" id="riderstat" title="Riders carrying news to your capital. You only learn what happened out of sight when they arrive.">
+    <div class="stat peace" id="peace" hidden data-tip="Peace|Countries leave you alone for the first minutes. Tribes do not wait."></div>
+    <div class="stat riders" id="riderstat" data-tip="Riders on the road|They carry news to your capital. You only learn what happened out of sight when they arrive.">
       <span class="ico" data-ico="rider"></span><b id="riders">0</b><span class="sub" id="riderlbl">riders on the road</span>
     </div>
-    <div class="stat clock" title="Match time"><span class="ico" data-ico="clock"></span><b id="clock">0:00</b></div>
-    <button id="erabtn" class="barbtn era" title="Spend gold on research: upgrades, and the medieval era"><span class="ico" data-ico="research"></span><span id="eraname">Ancient era</span><span class="sub" id="eraprog"></span></button>
-    <button id="newslog" class="barbtn" title="Every report so far"><span class="ico" data-ico="scroll"></span>News<span id="newsbadge" class="badge" hidden></span></button>
-    <button id="helpbtn" class="barbtn icon" title="What the colours and marks mean" aria-label="Map key">?</button>
-    <button id="mute" class="barbtn icon" title="Music and effects on. Click (or M) to mute" aria-label="Sound on or off"></button>
-    <button id="pause" class="barbtn icon" title="Pause (Space)" aria-label="Pause"><span class="ico" data-ico="pause"></span><span id="pauselbl" class="sr">Pause</span></button>
+    <div class="stat clock" data-tip="Match time"><b id="clock">0:00</b></div>
+    <span class="sep"></span>
+    <button id="erabtn" class="barbtn era" data-tip="Research|Spend gold on upgrades and the medieval era."><span class="ico" data-ico="research"></span><span id="eraname">Ancient era</span><span class="sub" id="eraprog"></span></button>
+    <button id="newslog" class="barbtn icon" data-tip="News log|Every report so far." aria-label="News log"><span class="ico" data-ico="scroll"></span><span id="newsbadge" class="badge" hidden></span></button>
+    <span class="sep"></span>
+    <button id="speed" class="barbtn icon" data-tip="Game speed|Normal. Click for double speed." aria-label="Game speed"><span class="ico" data-ico="fast"></span></button>
+    <button id="pause" class="barbtn icon" data-tip="Pause|Space" aria-label="Pause"><span class="ico" data-ico="pause"></span><span id="pauselbl" class="sr">Pause</span></button>
+    <button id="mute" class="barbtn icon" data-tip="Sound|M mutes music and effects." aria-label="Sound on or off"></button>
+    <button id="helpbtn" class="barbtn icon" data-tip="Map key|What the colours, marks and keys mean." aria-label="Map key"><span class="ico" data-ico="help"></span></button>
+    <button id="fullbtn" class="barbtn icon" data-tip="Full screen" aria-label="Full screen"><span class="ico" data-ico="expand"></span></button>
+    <button id="leavebtn" class="barbtn icon" data-tip="Leave the match|Click twice." aria-label="Leave the match"><span class="ico" data-ico="leave"></span></button>
   </header>
 
   <!-- Bottom right: one line per piece of news. -->
@@ -65,31 +75,28 @@
     <ol id="reports"></ol>
   </aside>
 
-  <!-- Bottom centre: marches under way, then the army, gold, troop type, send share and buildings. -->
+  <!-- Bottom centre, flush to the bottom edge (as in OpenFront): attack chips, then the control panel:
+       growth / troops / gold, then troop type and how many to send, then the build bar. -->
   <div id="bottom" hidden>
     <div id="marches"></div>
     <div id="dock" class="panel">
-      <div class="dockrow">
-        <div class="res troops" title="Troops you have now, out of the most your land can feed, and how fast they grow. Always live.">
-          <span class="ico" data-ico="troops"></span>
-          <div class="nums"><b id="troops">0</b><span class="of" id="troopcap"></span><span class="rate" id="troopgrow"></span></div>
-          <span class="bar"><span id="troopbar"></span></span>
+      <div class="crow r1">
+        <span class="pill grow" id="troopgrow" data-tip="Troop growth|New troops each second. Growth slows as your army nears its limit, and stops when it is full.">+0/s</span>
+        <div class="tbar" data-tip="Troops|Troops you have now, out of the most your land and cities can feed. Always live.">
+          <span class="fill" id="troopbar"></span><span class="send" id="troopsend"></span>
+          <span class="tv"><b id="troops">0</b><span class="of">/</span><b class="cap" id="troopcap">0</b><span class="ico" data-ico="troops"></span></span>
         </div>
-        <div class="res gold" title="Gold for buildings, research, cavalry and siege. Always live.">
-          <span class="ico" data-ico="gold"></span>
-          <div class="nums"><b id="gold">0</b><span class="rate" id="goldrate"></span></div>
-        </div>
-        <span class="divider"></span>
-        <div id="units" role="radiogroup" aria-label="Troop type"></div>
-        <span class="divider"></span>
-        <div class="send">
-          <label for="ratio" class="lbl">Send</label>
-          <input id="ratio" type="range" min="5" max="100" step="1" value="20" title="How much of your army each march takes. Keys 1 to 9 and 0." />
-          <div class="sendval"><b id="ratioval">20%</b><span id="ratiotroops"></span></div>
-        </div>
-        <span class="divider"></span>
-        <div class="builds" id="builds" role="toolbar" aria-label="Build"></div>
+        <span class="pill gold" data-tip="Gold|For buildings, research, cavalry and siege. Always live."><span class="ico" data-ico="gold"></span><b id="gold">0</b><small id="goldrate"></small></span>
       </div>
+      <div class="crow r2">
+        <div id="units" role="radiogroup" aria-label="Troop type"></div>
+        <span class="sendv" data-tip="Send|How much of your army each click sends. Keys 1 to 9 and 0."><span class="ico" data-ico="sword"></span><b id="ratioval">20%</b><span id="ratiotroops"></span></span>
+        <div class="slider">
+          <div class="track"><span class="fill" id="ratiofill"></span><i style="left:21.05%"></i><i style="left:47.37%"></i><i style="left:73.68%"></i><i style="left:100%"></i></div>
+          <input id="ratio" type="range" min="5" max="100" step="1" value="20" aria-label="Share of the army to send" />
+        </div>
+      </div>
+      <div class="crow r3" id="builds" role="toolbar" aria-label="Build"></div>
     </div>
   </div>
 
@@ -103,14 +110,14 @@
     <div><span class="sw stale"></span>Pale: old news, fading with age</div>
     <div><span class="sw unknown"></span>Mist: never seen</div>
     <div><span class="sw edge"></span>Gold edge: your realm</div>
-    <div><span class="sw flag"></span>Flag: head of a march</div>
-    <div><span class="sw num">12k</span>Troops under a name: live, or last seen and how long ago</div>
-    <div class="keys">Click land: march · Right click: more · Q–T troop type · Z–B build · 1–0 send share · H home · F whole map · Space pause</div>
+    <div><span class="sw flag"></span>Banner and soldiers: a march and its troops</div>
+    <div><span class="sw num">12K</span>Troops under a name: live, or last seen and how long ago</div>
+    <div class="keys">Click land: march · Right click: menu · Q–T troop type · Z–N build · 1–0 send share · H home · F whole map · Space pause · M sound</div>
   </div>
 
   <div id="banner" hidden></div>
-  <div id="menu" class="panel" hidden></div>
   <div id="tip" hidden></div>
+  <div id="radial" hidden></div>
 
   <div id="start" class="overlay">
     <div class="card">

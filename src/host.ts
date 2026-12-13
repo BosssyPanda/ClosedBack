@@ -9,6 +9,7 @@ export function serve(
   listen: (fn: (msg: ClientMessage) => void) => void,
 ): void {
   let timer: ReturnType<typeof setInterval> | null = null;
+  let speed = 1;
   const sendView = () => {
     const v = session.view();
     if (!v) return;
@@ -17,12 +18,13 @@ export function serve(
     post(v, transfer);
   };
   listen((msg) => {
+    if (msg.type === 'speed') { speed = Math.min(20, Math.max(1, Math.round(msg.speed))); return; }
     const init = session.receive(msg);
     if (init) {
       post(init, []);
       sendView();
       if (timer) clearInterval(timer);
-      const speed = msg.type === 'start' ? Math.min(20, Math.max(1, msg.speed ?? 1)) : 1;
+      speed = msg.type === 'start' ? Math.min(20, Math.max(1, msg.speed ?? 1)) : 1;
       timer = setInterval(() => {
         for (let i = 0; i < speed; i++) session.step();
         sendView();

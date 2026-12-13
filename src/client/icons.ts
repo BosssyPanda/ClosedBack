@@ -13,6 +13,26 @@ const SWORD = '<path d="M21.6 2.4l-.9 4.1L11 16.2 7.8 13l9.7-9.7z"/><path d="M4.
 const HORSE = '<path d="M7.5 22v-5.6L4.3 13l1.8-5.9 4.7-4.4 1.6 1.7 3.9 1 3.4 4.8-1.6 1.6-3.4-1-1.8 3.1V22z"/>';
 
 export const ICONS: Record<string, string> = {
+  // three bars of different height: the realms ranked
+  board: svg('<rect x="3" y="11" width="5" height="10" rx="1"/><rect x="9.5" y="4" width="5" height="17" rx="1"/>' + soft('M16 8h5v13h-5z')),
+  // a person: the realm's name column
+  person: svg('<circle cx="12" cy="7.5" r="4.2"/>' + soft('M3.8 21c.6-4.6 4-7.6 8.2-7.6s7.6 3 8.2 7.6z')),
+  // two arrowheads: faster game
+  fast: svg('<path d="M3 5.5l9 6.5-9 6.5z"/><path d="M12 5.5l9 6.5-9 6.5z" fill-opacity=".75"/>'),
+  // a question mark in a ring
+  help: svg(soft('M12 2.5a9.5 9.5 0 110 19 9.5 9.5 0 010-19z') + '<path d="M9 9.2a3.1 3.1 0 016.2.1c0 2.2-2.4 2.4-2.4 4.4h-2c0-3 2.4-3.2 2.4-4.4a1.2 1.2 0 00-2.4-.1zM10.8 15.4h2.2v2.2h-2.2z"/>'),
+  // four corners pulled out: full screen
+  expand: svg('<path d="M3 3h7v2.4H5.4V10H3zM14 3h7v7h-2.4V5.4H14zM3 14h2.4v4.6H10V21H3zM18.6 14H21v7h-7v-2.4h4.6z"/>'),
+  // a door with an arrow out: leave the match
+  leave: svg(soft('M3 3h10v18H3z') + '<path d="M14.5 7.5l5 4.5-5 4.5v-3H9v-3h5.5z"/>'),
+  // a letter i in a ring
+  info: svg(soft('M12 2.5a9.5 9.5 0 110 19 9.5 9.5 0 010-19z') + '<path d="M10.8 10h2.4v7.5h-2.4zM10.8 6.3h2.4v2.4h-2.4z"/>'),
+  // a cross
+  close: svg('<path d="M5.6 4l6.4 6.4L18.4 4 20 5.6 13.6 12l6.4 6.4-1.6 1.6-6.4-6.4L5.6 20 4 18.4l6.4-6.4L4 5.6z"/>'),
+  // a hammer: build
+  build: svg('<path d="M13.6 3.2l6.9 3.4-1.9 3.6-2.2-1.1-8.9 11.6-3.1-2.4 8.8-11.4-1.4-1z"/>' + soft('M12.2 3.6l2.7-1.4 1.1 1.8-2.4 1.4z')),
+  // a curved arrow back
+  back: svg('<path d="M9.5 4.5V8H14a6.5 6.5 0 010 13h-3v-2.6h3a3.9 3.9 0 000-7.8H9.5V14L3.5 9.2z"/>'),
   // a soldier's helmet
   troops: svg('<path d="M12 2.5c-4.7 0-8 3.6-8 8.6V18h4.2v-5.8h7.6V18H20v-6.9c0-5-3.3-8.6-8-8.6z"/>' + soft('M10.9 1h2.2v8.6h-2.2z') + ink('M8.2 12.2h7.6v1.6H8.2z')),
   // a stack of coins
