@@ -391,6 +391,10 @@ export class Renderer {
         labels.push(old);
       } else labels.push(label);
     }
+    // Draw order = priority when names collide: rival countries and players by size (their troops answer
+    // "whom can I beat?"), then ours (our own numbers are in the dock), then tribes.
+    const rank = (l: CurvedLabel) => (l.id === s.you ? 1 : l.kind === 'tribe' ? 2 : 0);
+    labels.sort((x, y) => rank(x) - rank(y) || y.size - x.size);
     this.labels = labels;
   }
 
@@ -721,6 +725,9 @@ export class Renderer {
     const ctx = this.ctx, z = this.cam.zoom;
     const W = window.innerWidth, H = window.innerHeight;
     let budget = 4; // names drawn afresh per frame; the rest reuse their old drawing until their turn
+    // A name that would sit on top of a more important one is left out (where realms interleave, two
+    // names crossing each other read as neither). Boxes are shrunk, since curved names fill them loosely.
+    const taken: [number, number, number, number][] = [];
     for (const l of this.labels) {
       // Names stop growing at a cap, smaller for your own realm (it was huge zoomed in), and fade
       // as you zoom in further so they never hide the land they name.
@@ -736,6 +743,10 @@ export class Renderer {
       const cx = ox + l.mx * z, cy = oy + l.my * z;
       const x = cx + sp.x * k, y = cy + sp.y * k, w = sp.w * k, h = sp.h * k;
       if (x > W || y > H || x + w < 0 || y + h < 0) continue;
+      const ix = w * 0.2, iy = h * 0.2;
+      const box: [number, number, number, number] = [x + ix, y + iy, x + w - ix, y + h - iy];
+      if (taken.some((b) => box[0] < b[2] && box[2] > b[0] && box[1] < b[3] && box[3] > b[1])) continue;
+      taken.push(box);
       ctx.globalAlpha = alpha;
       ctx.drawImage(sp.c, x, y, w, h);
       // Under the name: its troops (live for us and for realms we see, old news with its age for the rest).
