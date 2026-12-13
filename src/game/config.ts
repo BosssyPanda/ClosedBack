@@ -25,8 +25,33 @@ export const SPAWN_RADIUS = 4;
 export const TRIBE_SPAWN_RADIUS = 3;
 /** Players may not start this close to a country's home (tiles). */
 export const MIN_SPAWN_GAP = 20;
-/** AI countries and tribes leave human players alone this long at the start (0 = no peace). */
+/** AI countries and tribes leave human players alone this long at the start, on Hard (see DIFFICULTY). */
 export const PEACE_SECONDS = 120;
+
+/**
+ * Difficulty (Cindy, 13 Dec 2026: computer countries were unbeatable; she asked for a setting).
+ * Only computer countries change. As in OpenFront, easier levels give them a smaller troop cap,
+ * slower regrowth and a smaller start; they also think less often, leave people alone longer, do
+ * not gang up on one person, and do not answer every march at once with a bigger one.
+ */
+export type Difficulty = 'easy' | 'normal' | 'hard';
+export interface DifficultyStats {
+  name: string;
+  cap: number; // computer countries' troop cap, times a person's
+  growth: number; // their troop regrowth, times a person's
+  start: number; // their starting troops, times a person's
+  thinkTicks: number; // how often they decide what to do
+  peaceSeconds: number; // they leave people alone this long at the start
+  warsOnPerson: number; // at most this many computer countries march on one person at a time
+  counter: boolean; // they see a march on their land and answer with a bigger one
+  oddsMax: number; // worst odds a person's march can face against a computer country
+}
+export const DIFFICULTY: Record<Difficulty, DifficultyStats> = {
+  easy: { name: 'Easy', cap: 0.55, growth: 0.6, start: 0.75, thinkTicks: 40, peaceSeconds: 300, warsOnPerson: 1, counter: false, oddsMax: 1.2 },
+  normal: { name: 'Normal', cap: 0.75, growth: 0.8, start: 1, thinkTicks: 30, peaceSeconds: 180, warsOnPerson: 2, counter: false, oddsMax: 1.5 },
+  hard: { name: 'Hard', cap: 1, growth: 1, start: 1, thinkTicks: 20, peaceSeconds: PEACE_SECONDS, warsOnPerson: 99, counter: true, oddsMax: 2 },
+};
+export const DEFAULT_DIFFICULTY: Difficulty = 'normal';
 
 export const TRIBE_STRENGTH = 0.3; // share of a normal troop cap
 export const TRIBE_GROWTH = 0.45;

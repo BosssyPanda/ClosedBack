@@ -3,6 +3,7 @@
  * Solo: the rules run in a Web Worker. Multiplayer later: the same messages go over a WebSocket.
  * The rules only ever send a player what that player is allowed to know.
  */
+import type { Difficulty } from './config';
 export type BuildingType = 'city' | 'tower' | 'garrison' | 'stables' | 'workshop';
 export type PlayerKind = 'human' | 'country' | 'tribe';
 /** Troop types. Infantry, cavalry and siege march; archers guard posts; scouts look. */
@@ -23,7 +24,7 @@ export type Intent =
   | { type: 'research'; item: ResearchId };
 
 export type ClientMessage =
-  | { type: 'start'; seed: number; speed?: number; /** Map id from src/map/index.ts (default 'europe'). */ map?: string }
+  | { type: 'start'; seed: number; speed?: number; /** Map id from src/map/index.ts (default 'europe'). */ map?: string; /** Computer countries' strength (default normal). */ difficulty?: Difficulty }
   | { type: 'intent'; intent: Intent }
   | { type: 'pause'; paused: boolean }
   | { type: 'keepPlaying' };

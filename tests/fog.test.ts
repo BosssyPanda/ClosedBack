@@ -24,6 +24,15 @@ describe('fog of war', () => {
         // Drive our side with the same basic AI, through the normal rules. It acts before the tick,
         // like a player's click, so a tower it builds is part of the sight the tick sends.
         if (n % 20 === 5 && g.players[HUMAN].alive) thinkCountry(g, g.players[HUMAN], g.knowledge.get(HUMAN)!);
+        // Now and then a neighbour bites off land we cannot see, so riders have news to bring.
+        if (n >= 1800 && n % 600 === 0 && g.players[HUMAN].alive) {
+          let bite = -1, by = 0;
+          for (let t = 0; t < map.size && bite < 0; t++) {
+            if (g.owner[t] !== HUMAN || mirror.live[t]) continue;
+            map.forNeighbors(t, (x) => { const o = g.owner[x]; if (bite < 0 && o && o !== HUMAN && g.players[o].alive) { bite = t; by = o; } });
+          }
+          if (bite >= 0) g.startAttack(by, bite, 0.5, 'infantry', HUMAN);
+        }
         riders = [...g.riders];
         g.step();
       }
@@ -80,7 +89,8 @@ describe('fog of war', () => {
     for (const p of g.players.filter((x) => x && x.kind === 'country' && x.alive)) {
       const intents: Intent[] = [];
       const facade = {
-        map: g.map, rng: g.rng, tick: g.tick,
+        map: g.map, rng: g.rng, tick: g.tick, level: g.level,
+        inPeace: () => g.inPeace(),
         players: g.players.map((x) => (x ? { id: x.id, kind: x.kind, home: x.home } : x)),
         cap: (q: Player) => g.cap(q),
         costs: (q: Player) => g.costs(q),

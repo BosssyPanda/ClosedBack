@@ -1,3 +1,4 @@
+import type { Difficulty, DifficultyStats } from './config';
 import {
   ATTACK_LOSS, ATTACK_REVEAL, HELD_BASE, BUILDING_GAP, CAPITAL_SIGHT, CASTLE_BONUS, CITY_DEFENCE, CITY_PLUNDER, CITY_RADIUS,
   CROSSBOW_DEFENCE, ENEMY_SPEED, FAST_SCOUT_SIGHT, FAST_SCOUT_SPEED, GARRISON_DEFENCE, GARRISON_RADIUS, IRON_LOSS,
@@ -5,7 +6,7 @@ import {
   MEDIEVAL_INFANTRY_LOSS, MEDIEVAL_SIEGE_FORT, MIN_POST_TROOPS, MIN_SPAWN_GAP, NEWS_CELL, NOTICE_TICKS, ONE_ONLY,
   PIGEON_RANGE, POST_DEFENCE, POST_RADIUS, RELAY_SPEED, RESEARCH, RETREAT_KEEP, RIDER_COOLDOWN_TICKS, RIDER_SIGHT, RIDER_SPEED,
   HELD_LAND_SPEED, ROUGH_LOSS, SCOUT_GOLD, SCOUT_LINGER_TICKS, SCOUT_SIGHT, SCOUT_SIGHT_EVERY, SCOUT_SPEED, SCOUT_TROOPS, SIGNAL_RANGE,
-  PEACE_SECONDS, SIGNAL_TOWER_SIGHT, SPAWN_RADIUS, SPEARHEAD_PULL, START_GOLD, START_TROOPS, TICKS_PER_SECOND,
+  DEFAULT_DIFFICULTY, DIFFICULTY, SIGNAL_TOWER_SIGHT, SPAWN_RADIUS, SPEARHEAD_PULL, START_GOLD, START_TROOPS, TICKS_PER_SECOND,
   TOWER_ALARM_COOLDOWN_TICKS, TOWER_SIGHT, TRIBE_DEFENCE, TRIBE_SPAWN_RADIUS, TRIBE_START_TROOPS, UNITS, WALLS_BONUS,
   TIME_WARNINGS, DEFAULT_MATCH_MINUTES, MATCH_MINUTES, WILD_COST, WILD_SPEED, WIN_SHARE, buildingCost, goldIncome, troopCap, troopGrowth,
 } from './config';
@@ -118,6 +119,8 @@ export interface GameOptions {
   tribes?: number;
   /** Match length in minutes (default: MATCH_MINUTES for the map; 0 = no limit). */
   minutes?: number;
+  /** How strong the computer countries are (default: DEFAULT_DIFFICULTY). */
+  difficulty?: Difficulty;
 }
 
 export interface GameResult {
@@ -130,6 +133,8 @@ export interface GameResult {
 export class Game {
   readonly map: GameMap;
   readonly rng: Rng;
+  /** How strong the computer countries are this match. */
+  readonly level: DifficultyStats;
   tick = 0;
   phase: 'spawn' | 'playing' | 'ended' = 'spawn';
   paused = false;
@@ -158,6 +163,7 @@ export class Game {
     this.map = map;
     this.opts = opts;
     this.rng = new Rng(opts.seed);
+    this.level = DIFFICULTY[opts.difficulty && Object.hasOwn(DIFFICULTY, opts.difficulty) ? opts.difficulty : DEFAULT_DIFFICULTY];
     const minutes = opts.minutes ?? MATCH_MINUTES[map.id] ?? DEFAULT_MATCH_MINUTES;
     this.endTick = minutes ? Math.round(minutes * 60 * TICKS_PER_SECOND) : -1;
     this.owner = new Uint16Array(map.size);
@@ -195,7 +201,7 @@ export class Game {
     const id = this.players.length;
     this.players.push({
       id, name, color, kind, alive: true, spawned: false,
-      troops: kind === 'tribe' ? TRIBE_START_TROOPS : START_TROOPS,
+      troops: kind === 'tribe' ? TRIBE_START_TROOPS : kind === 'country' ? START_TROOPS * this.level.start : START_TROOPS,
       gold: kind === 'tribe' ? 0 : START_GOLD, tiles: 0, counts: NO_BUILDINGS(), era: 0, done: new Set(), research: null,
       general: kind === 'country' ? generalFor(name) : undefined, capital: -1, home: -1,
       x0: 1e9, y0: 1e9, x1: -1, y1: -1, sightDirty: true,
@@ -458,7 +464,7 @@ export class Game {
 
   /** True during the quiet start, when computer players leave people alone. */
   inPeace(): boolean {
-    return this.tick < PEACE_SECONDS * TICKS_PER_SECOND;
+    return this.tick < this.level.peaceSeconds * TICKS_PER_SECOND;
   }
 
   /**
@@ -742,7 +748,8 @@ export class Game {
     for (const p of this.players) {
       if (!p || !p.alive) continue;
       const ai = p.kind === 'country' || (p.kind === 'human' && p.aiControl);
-      if (ai && (this.tick + p.id * 3) % 20 === 0) thinkCountry(this, p, this.knowledge.get(p.id)!);
+      const every = p.kind === 'country' ? this.level.thinkTicks : 20;
+      if (ai && (this.tick + p.id * 3) % every === 0) thinkCountry(this, p, this.knowledge.get(p.id)!);
       if (p.kind === 'tribe' && (this.tick + p.id * 7) % 25 === 0) thinkTribe(this, p);
     }
     this.checkEnd();
@@ -758,7 +765,7 @@ export class Game {
       // Troops on guard at archer posts count toward the cap.
       const held = p.troops + (posted.get(p.id) ?? 0);
       if (held > cap) p.troops = Math.max(0, p.troops - (held - cap) * 0.01);
-      else p.troops = Math.min(cap, p.troops + troopGrowth(held, cap, tribe) / TICKS_PER_SECOND);
+      else p.troops = Math.min(cap, p.troops + (troopGrowth(held, cap, tribe) * (p.kind === 'country' ? this.level.growth : 1)) / TICKS_PER_SECOND);
       if (!tribe) p.gold += this.income(p) / TICKS_PER_SECOND;
       if (p.research) this.advanceResearch(p);
     }
@@ -803,7 +810,8 @@ export class Game {
       let unitSp = this.unitSpeed(att, a.unit);
       if (def && unitSp > 1) unitSp = 1 + (unitSp - 1) * HELD_LAND_SPEED;
       // Odds: how many troops the defender has against this march.
-      const odds = def ? Math.min(ODDS_MAX, Math.max(ODDS_MIN, def.troops / Math.max(1, a.troops))) : 1;
+      const worst = def && att.kind === 'human' && def.kind === 'country' ? this.level.oddsMax : ODDS_MAX;
+      const odds = def ? Math.min(worst, Math.max(ODDS_MIN, def.troops / Math.max(1, a.troops))) : 1;
       const rush = def ? Math.min(RUSH_MAX, Math.max(RUSH_MIN, a.troops / Math.max(1, def.troops))) : 1;
       const speed = (!def ? WILD_SPEED : def.kind === 'tribe' ? (WILD_SPEED + ENEMY_SPEED) / 2 : ENEMY_SPEED) * unitSp * rush;
       const want = Math.min(MAX_TILES_PER_TICK, Math.max(1, Math.ceil(Math.sqrt(a.heap.size) * speed)));
@@ -1211,7 +1219,8 @@ export class Game {
     return out;
   }
   cap(p: Player): number {
-    return troopCap(p.tiles, p.counts.city, p.kind === 'tribe', p.era >= 1 ? MEDIEVAL_CAP : 1);
+    const level = p.kind === 'country' ? this.level.cap : 1;
+    return troopCap(p.tiles, p.counts.city, p.kind === 'tribe', p.era >= 1 ? MEDIEVAL_CAP : 1) * level;
   }
   /** Other players' marches whose head is inside this player's live sight. */
   seenBy(k: Knowledge): SeenAttack[] {

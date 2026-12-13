@@ -5,6 +5,7 @@
  * (see codec.ts). Inside a match the server only ever sends a player what viewFor() built
  * from that player's own Knowledge, so a player can't receive land or news they may not know.
  */
+import type { Difficulty } from '../game/config';
 import type { InitMessage, Intent } from '../game/protocol';
 
 export const MIN_PLAYERS = 2;
@@ -24,6 +25,8 @@ export interface RoomSettings {
   maxPlayers: number;
   /** The map's AI countries play too (all of them, as in solo). */
   fillAI: boolean;
+  /** How strong those AI countries are. Optional for older clients (default: normal). */
+  difficulty?: Difficulty;
 }
 
 export interface LobbyPlayer {
