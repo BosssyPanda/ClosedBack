@@ -156,8 +156,11 @@ export function formatAge(sec: number): string {
   return `${m} min`;
 }
 
+/** Numbers as OpenFront shows them: three figures and a letter (6.05K, 12.1K, 121K, 1.21M). */
 export function formatNumber(n: number): string {
-  if (n >= 100000) return `${Math.round(n / 1000)}k`;
-  if (n >= 10000) return `${(n / 1000).toFixed(1)}k`;
-  return Math.round(n).toLocaleString('en-US');
+  const a = Math.abs(n), sign = n < 0 ? '-' : '';
+  const three = (v: number, unit: string) => `${sign}${v >= 100 ? Math.round(v) : v >= 10 ? v.toFixed(1) : v.toFixed(2)}${unit}`;
+  if (a >= 999_500) return three(a / 1e6, 'M');
+  if (a >= 1000) return three(a / 1000, 'K');
+  return `${sign}${Math.round(a)}`;
 }

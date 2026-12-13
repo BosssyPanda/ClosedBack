@@ -1146,9 +1146,7 @@ function drawRider(ctx: CanvasRenderingContext2D, x: number, y: number, angle: n
 }
 
 function formatTroops(n: number): string {
-  if (n >= 10000) return `${Math.round(n / 1000)}k`;
-  if (n >= 1000) return `${(n / 1000).toFixed(1)}k`;
-  return String(Math.round(n));
+  return formatNumber(n);
 }
 
 
