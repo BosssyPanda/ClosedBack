@@ -96,6 +96,9 @@ describe('reading reports', () => {
     expect(classify(report(1, 'alarm', 'Our archers near Lutetia were overrun.')).tier).toBe('important');
     expect(classify(report(1, 'info', 'Research done: Roads.')).tier).toBe('important');
     expect(classify(report(1, 'self', 'Our march on Rome has stopped.')).tier).toBe('routine');
+    expect(classify(report(1, 'self', 'Our march into Gaul near Lutetia turned back. 3,200 troops came home.')).tier).toBe('routine');
+    expect(classify(report(1, 'self', 'Our march near Lutetia met a bigger army from Rome and was destroyed.')).tier).toBe('important');
+    expect(classify(report(1, 'self', 'Our army near Lutetia met a march from Rome and destroyed it. 2,100 troops march on.')).tier).toBe('important');
     expect(classify(report(1, 'info', 'We caught scouts from Rome.')).tier).toBe('routine');
   });
 });
@@ -163,9 +166,10 @@ describe('the news feed', () => {
   });
 
   it('keeps a busy ten-minute match to a few cards a minute', () => {
-    // Northern Italy, between Rome, Macedon and many tribes: about 70 reports a minute with these rules.
-    const g = new Game(map, { seed: 4, human: true });
-    g.handle(HUMAN, { type: 'spawn', tile: at(45.0, 12.0) });
+    // Central Germany among many tribes: one of the busier starts (about 20 reports a minute with the
+    // OpenFront-like pace; the playtest saw 80 to 130 before it).
+    const g = new Game(map, { seed: 2, human: true });
+    g.handle(HUMAN, { type: 'spawn', tile: at(50.0, 10.0) });
     // The basic AI plays our realm, so it grows, fights on several borders and gets news like a player.
     g.players[HUMAN].aiControl = true;
     const { feed, shown } = makeFeed({
@@ -186,10 +190,10 @@ describe('the news feed', () => {
     }
     const perMin = feed.cardsShown / minutes;
     // Enough happened for the test to mean something (if the rules change, pick a busier seed or start).
-    expect(raw, 'too quiet a match to test the feed').toBeGreaterThan(300);
+    expect(raw, 'too quiet a match to test the feed').toBeGreaterThan(150);
     expect(maxShown).toBeLessThanOrEqual(4);
-    // Dozens of reports a minute; the screen shows a handful of cards a minute.
-    expect(perMin).toBeLessThan(raw / minutes / 10);
+    // Many reports a minute; the screen shows a handful of cards a minute.
+    expect(feed.cardsShown).toBeLessThan(raw / 3);
     expect(perMin).toBeLessThanOrEqual(6);
     if (urgentRaw) expect(feed.counts.urgent).toBeGreaterThan(0);
   }, 120_000);

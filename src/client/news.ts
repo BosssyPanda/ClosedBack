@@ -336,7 +336,12 @@ export function classify(r: Report): { tier: Tier; topic: Topic; title: string }
     if (/scouts were caught/.test(t)) return { tier: 'important', topic: 'march', title: 'Scouts caught' };
     return { tier: 'important', topic: 'realm', title: 'Alarm' };
   }
-  if (r.kind === 'self') return { tier: 'routine', topic: 'march', title: 'Our march' };
+  if (r.kind === 'self') {
+    // Armies that meet in the field: losing one is big news, and so is winning (both are rare).
+    if (/was destroyed\.?$/.test(t)) return { tier: 'important', topic: 'march', title: 'Army lost' };
+    if (/destroyed it\./.test(t)) return { tier: 'important', topic: 'march', title: 'Victory in the field' };
+    return { tier: 'routine', topic: 'march', title: 'Our march' };
+  }
   if (r.kind === 'info') {
     if (/minutes? left|One minute left/i.test(t)) return { tier: 'urgent', topic: 'realm', title: 'Time is running out' };
     if (/^We caught scouts/.test(t)) return { tier: 'routine', topic: 'realm', title: 'Scouts caught' };
