@@ -12,7 +12,7 @@ export type Intent =
   | { type: 'build'; tile: number; building: BuildingType };
 
 export type ClientMessage =
-  | { type: 'start'; seed: number; speed?: number }
+  | { type: 'start'; seed: number; speed?: number; /** Map id from src/map/index.ts (default 'europe'). */ map?: string }
   | { type: 'intent'; intent: Intent }
   | { type: 'pause'; paused: boolean }
   | { type: 'keepPlaying' };

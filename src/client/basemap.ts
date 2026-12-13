@@ -3,6 +3,11 @@ import type { Palette } from './palette';
 
 /** Pixels per tile in the sea layer (coastlines need the detail). */
 export const BASE_SCALE = 4;
+/** Big maps get fewer sea pixels per tile so the layer stays near this many pixels (memory and start-up time). */
+const MAX_SEA_PIXELS = 5_000_000;
+export function seaScale(map: GameMap): number {
+  return Math.max(1, Math.min(BASE_SCALE, Math.floor(Math.sqrt(MAX_SEA_PIXELS / (map.width * map.height)))));
+}
 /** Pixels per tile in the height image, land colours, hill shading and mist. */
 export const RELIEF_SCALE = 2;
 
@@ -100,27 +105,9 @@ function landCoverage(map: GameMap, scale: number): Float32Array {
   return v;
 }
 
-// Old names of the seas, placed by latitude and longitude. Size is in tiles.
-const SEAS: { name: string; lat: number; lon: number; size: number; angle?: number }[] = [
-  { name: 'Oceanus Atlanticus', lat: 45.4, lon: -6.2, size: 5, angle: -0.38 },
-  { name: 'Mare Germanicum', lat: 56.4, lon: 3.2, size: 5.5 },
-  { name: 'Mare Suebicum', lat: 55.25, lon: 17.0, size: 3.4 },
-  { name: 'Mare Internum', lat: 38.6, lon: 5.2, size: 6.5 },
-  { name: 'Mare Tyrrhenum', lat: 39.9, lon: 12.2, size: 4 },
-  { name: 'Mare Ionium', lat: 37.0, lon: 18.6, size: 4.5 },
-  { name: 'Mare Aegaeum', lat: 38.9, lon: 25.1, size: 3, angle: -1.1 },
-  { name: 'Mare Hadriaticum', lat: 42.9, lon: 15.6, size: 3, angle: 0.62 },
-  { name: 'Pontus Euxinus', lat: 43.3, lon: 34.6, size: 5.5 },
-  { name: 'Mare Libycum', lat: 34.0, lon: 22.5, size: 5 },
-];
-
-const LON0 = -12, LAT1 = 62;
-const COS = Math.cos((47.5 * Math.PI) / 180);
-
 /** Paints the static map once: land colours, hill shading, sea and the minimap picture. */
 export function buildBaseLayers(map: GameMap, pal: Palette, relief: Relief | null): BaseLayers {
   const R = RELIEF_SCALE, RW = map.width * R, RH = map.height * R;
-  const pxPerDeg = map.width / (54 * COS);
 
   // ---- heights: the real height image, roughened in the mountains so ridges show
   const cov = landCoverage(map, R);
@@ -179,12 +166,12 @@ export function buildBaseLayers(map: GameMap, pal: Palette, relief: Relief | nul
   pc.textBaseline = 'middle';
   pc.font = `600 ${R * 6}px ${pal.mapFont}`;
   for (const p of map.places) {
-    if (p.kind !== 'land') continue;
+    if (p.kind !== 'land' || !p.name) continue;
     spacedText(pc, p.name.toUpperCase(), (p.x + 0.5) * R, (p.y + 0.5) * R, R * 1.4);
   }
 
   // ---- sea
-  const S = BASE_SCALE, W = map.width * S, H = map.height * S;
+  const S = seaScale(map), W = map.width * S, H = map.height * S;
   const v = landCoverage(map, S);
   const coverage = new Float32Array(W * H);
   for (let i = 0; i < v.length; i++) {
@@ -227,9 +214,18 @@ export function buildBaseLayers(map: GameMap, pal: Palette, relief: Relief | nul
   sc.lineCap = 'round';
   sc.setLineDash([S * 0.2, S * 1.1]);
   for (const [a, b] of map.crossings) {
+    const ax = (map.x(a) + 0.5) * S, ay = (map.y(a) + 0.5) * S, bx = (map.x(b) + 0.5) * S, by = (map.y(b) + 0.5) * S;
     sc.beginPath();
-    sc.moveTo((map.x(a) + 0.5) * S, (map.y(a) + 0.5) * S);
-    sc.lineTo((map.x(b) + 0.5) * S, (map.y(b) + 0.5) * S);
+    if (map.wrapsAround(a, b)) {
+      // The route leaves one edge of the world and comes back at the other: draw both ends out to the edge.
+      const [lx, ly, rx, ry] = ax < bx ? [ax, ay, bx, by] : [bx, by, ax, ay];
+      const stub = 14 * S;
+      sc.moveTo(lx, ly); sc.lineTo(lx - stub, ly);
+      sc.moveTo(rx, ry); sc.lineTo(rx + stub, ry);
+    } else {
+      sc.moveTo(ax, ay);
+      sc.lineTo(bx, by);
+    }
     sc.stroke();
   }
   sc.setLineDash([]);
@@ -237,8 +233,8 @@ export function buildBaseLayers(map: GameMap, pal: Palette, relief: Relief | nul
   sc.fillStyle = pal.seaLabel;
   sc.textAlign = 'center';
   sc.textBaseline = 'middle';
-  for (const s of SEAS) {
-    const x = (s.lon - LON0) * COS * pxPerDeg * S, y = (LAT1 - s.lat) * pxPerDeg * S;
+  for (const s of map.seas) {
+    const x = s.x * S, y = s.y * S;
     sc.save();
     sc.translate(x, y);
     sc.rotate(s.angle ?? 0);

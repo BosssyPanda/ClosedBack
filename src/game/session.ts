@@ -10,7 +10,12 @@ import { buildView } from './view';
 export class Session {
   game: Game | null = null;
   private sentPlayers = 0;
-  constructor(private readonly mapData: MapData) {}
+  constructor(private mapData: MapData) {}
+
+  /** Switches the map used by the next 'start' (the worker loads it first). */
+  useMap(data: MapData): void {
+    this.mapData = data;
+  }
 
   receive(msg: ClientMessage): InitMessage | null {
     switch (msg.type) {
