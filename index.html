@@ -4,10 +4,10 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>ClosedBack news prototype</title>
-  <meta name="claude:search" content="A browser strategy game prototype on a colourful map of ancient Europe, with three visual styles to choose from. You grow your realm against tribes and AI countries, but news of enemy attacks on your land arrives late, carried by riders, unless a watchtower sees it. Territory game in the style of a land-grab .io game with fog of war." />
+  <meta name="claude:search" content="A browser strategy game prototype on a bright, storybook-style map of ancient Europe. You grow your realm against tribes and AI countries, but news of enemy attacks on your land arrives late, carried by riders, unless a watchtower sees it. Territory game in the style of a land-grab .io game with fog of war." />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700&family=Fredoka:wght@500;600;700&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@500;600;700&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="/src/style.css" />
 </head>
 <body>
@@ -40,7 +40,6 @@
     <b id="ratioval">50%</b>
     <span class="sub" id="ratiotroops"></span>
     <span class="sep"></span>
-    <button id="style" title="Switch visual style"><span class="ico" data-ico="palette"></span><span id="stylelbl">Style</span></button>
     <button id="pause"><span class="ico" data-ico="pause"></span><span id="pauselbl">Pause</span></button>
   </div>
 
@@ -70,7 +69,6 @@
         <li><span class="ico" data-ico="rider"></span>Riders bring news from lands you cannot see. Watchtowers see live.</li>
         <li><span class="ico" data-ico="land"></span>Hold 80% of the land to win.</li>
       </ul>
-      <div class="styles" id="styles"></div>
       <button id="go" disabled>Drawing the map…</button>
       <p class="small">Milestone 1 test build. Desktop browsers. Drag to move the map, scroll to zoom.</p>
     </div>

@@ -1,28 +1,28 @@
 :root {
-  --panel: rgba(17, 24, 39, 0.93);
-  --text: #f3f4f6;
-  --sub: #9ca3af;
-  --line: rgba(255, 255, 255, 0.14);
-  --accent: #3b82f6;
-  --btn: #1f2937;
-  --btn-hover: #374151;
-  --btn-on: #3b82f6;
+  --panel: rgba(255, 255, 255, 0.96);
+  --text: #22314a;
+  --sub: #5a6a84;
+  --line: rgba(34, 49, 74, 0.16);
+  --accent: #ff5a5f;
+  --btn: #eef3fb;
+  --btn-hover: #dde8f8;
+  --btn-on: #2f7cf6;
   --btn-on-text: #fff;
-  --banner: #111827;
+  --banner: #2f7cf6;
   --banner-text: #fff;
-  --card: #111827;
-  --bg: #cfd8e3;
-  --overlay: rgba(15, 23, 42, 0.45);
-  --c-troops: #f87171;
-  --c-gold: #fbbf24;
-  --c-land: #34d399;
-  --c-clock: #60a5fa;
-  --radius: 10px;
-  --title-font: "Outfit", system-ui, sans-serif;
-  --body-font: "Outfit", system-ui, sans-serif;
-  --sw-live: #1f6feb;
-  --sw-stale: #9fc0f5;
-  --sw-unknown: #c3c9d4;
+  --card: #fff;
+  --bg: #8fd3e8;
+  --overlay: rgba(20, 60, 90, 0.3);
+  --c-troops: #ff5a5f;
+  --c-gold: #ffb000;
+  --c-land: #16b06a;
+  --c-clock: #2f7cf6;
+  --radius: 16px;
+  --title-font: "Fredoka", "Trebuchet MS", system-ui, sans-serif;
+  --body-font: "Fredoka", "Trebuchet MS", system-ui, sans-serif;
+  --sw-live: #2f7cf6;
+  --sw-stale: #a9c9f2;
+  --sw-unknown: #cae6a8;
 }
 * { box-sizing: border-box; min-width: 0; }
 html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg); color: var(--text); }
@@ -135,9 +135,3 @@ button:disabled { opacity: 0.45; cursor: default; }
 .card .small { font-size: 13px; color: var(--sub); margin: 14px 0 0; }
 .card > button, .card .row button { font-size: 17px; padding: 10px 22px; background: var(--accent); color: #fff; border-color: transparent; }
 .card .row { display: flex; gap: 10px; }
-.styles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin: 0 0 18px; }
-.styles button { flex-direction: column; align-items: stretch; gap: 6px; padding: 8px; text-align: left; font-size: 14px; }
-.styles button.on { outline: 3px solid var(--accent); outline-offset: 1px; background: var(--btn); color: var(--text); border-color: var(--line); }
-.styles .swatch { display: flex; height: 26px; border-radius: 6px; overflow: hidden; }
-.styles .swatch span { flex: 1; }
-.styles small { color: var(--sub); font-weight: 400; font-size: 12px; line-height: 1.25; }

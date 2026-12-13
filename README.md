@@ -20,9 +20,7 @@ npm run dev      # then open the address it prints
 
 Controls: drag to move the map, scroll to zoom, click land for actions. The **Send** slider at the
 bottom sets how many of your troops march at once (1-100%); keys `1`-`9` set 10-90% and `0` sets
-100%. `Space` pauses, `C` jumps to your capital, `F` shows the whole map. The **Style** button
-(or the start screen) switches between three colour styles: Modern map, Storybook and Night glow.
-Your choice is remembered in the browser.
+100%. `Space` pauses, `C` jumps to your capital, `F` shows the whole map.
 Add `#fast` to the address to run the clock five times faster (for testing).
 
 ## How the news works
@@ -46,7 +44,7 @@ what they know. Tribes look only at the land right next to them.
 | `src/game/knowledge.ts`, `view.ts` | What each player believes, and the view built from it (never from the true map). |
 | `src/game/ai.ts` | Basic country AI and tribe AI. |
 | `src/game/config.ts` | Every tunable number. |
-| `src/client/` | Canvas renderer, base map, colour styles (`palette.ts`), screen state. |
+| `src/client/` | Canvas renderer, base map, the Storybook colour style (`palette.ts`), screen state. |
 | `src/main.ts`, `index.html`, `src/style.css` | Panels, click menus, news feed. |
 | `scripts/build-map.mjs` | Builds `src/map/europe.json` from Natural Earth (public domain) land and lakes. |
 | `tests/` | Rules tests (Vitest). |

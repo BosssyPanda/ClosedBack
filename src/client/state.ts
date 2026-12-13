@@ -31,8 +31,6 @@ export class ClientState {
   territoryDirty = true;
   knownTiles = 0;
 
-  private raw: PlayerInfo[] = [];
-
   constructor(readonly map: GameMap, private pal: Palette) {
     this.owner = new Uint16Array(map.size);
     this.time = new Int32Array(map.size).fill(-1);
@@ -46,7 +44,6 @@ export class ClientState {
   }
 
   private setPlayers(list: PlayerInfo[]): void {
-    this.raw = list;
     let tribe = 0;
     for (const p of list) {
       const color = p.kind === 'human' ? this.pal.human
@@ -54,13 +51,6 @@ export class ClientState {
         : this.pal.tribes[tribe++ % this.pal.tribes.length];
       this.players.set(p.id, { ...p, color, rgb: hex(color) });
     }
-  }
-
-  /** Recolours every player for a new visual style. */
-  setPalette(pal: Palette): void {
-    this.pal = pal;
-    this.setPlayers(this.raw);
-    this.territoryDirty = true;
   }
 
   /** Applies one view; returns the reports that just arrived. */

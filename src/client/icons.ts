@@ -13,6 +13,5 @@ export const ICONS: Record<string, string> = {
   rider: svg('<path d="M4 18l2-6 5-2 3-4 2 1-1 3 3 2-1 2-3-1-2 3 1 2"/><circle cx="10" cy="5" r="1.6"/><path d="M6 12l-1 6M14 13l2 5"/>'),
   tower: svg('<path d="M8 21l1-12h6l1 12z"/><path d="M7 9V5h2v2h2V5h2v2h2V5h2v4z"/>'),
   city: svg('<path d="M3 21V11l5-4 5 4v10M13 21V8h8v13M3 21h18"/><path d="M7 21v-4h2v4"/>'),
-  palette: svg('<path d="M12 3a9 9 0 1 0 0 18c1.1 0 1.5-.8 1.2-1.6-.4-1 .3-2 1.4-2H17a4 4 0 0 0 4-4c0-5-4-10.4-9-10.4z"/><circle cx="7.5" cy="11" r="1.2"/><circle cx="10" cy="7" r="1.2"/><circle cx="15" cy="7.5" r="1.2"/>'),
   alarm: svg('<path d="M12 3l9 17H3z"/><path d="M12 10v4M12 17v.5"/>'),
 };

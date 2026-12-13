@@ -5,27 +5,21 @@ import { connectSolo, Connection } from './client/connection';
 import { Renderer } from './client/renderer';
 import { ClientState, formatAge, formatNumber } from './client/state';
 import { ICONS } from './client/icons';
-import { PALETTES, Palette, paletteById } from './client/palette';
+import { STYLE as pal } from './client/palette';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 
 for (const el of document.querySelectorAll<HTMLElement>('[data-ico]')) el.innerHTML = ICONS[el.dataset.ico!] ?? '';
 
 const map = new GameMap(EUROPE);
-let pal: Palette = paletteById(loadStyle());
 const state = new ClientState(map, pal);
 let renderer: Renderer | undefined;
 let conn: Connection | null = null;
 let ratio = 0.5;
 let bannerTimer = 0;
 
-function loadStyle(): string | null {
-  try { return localStorage.getItem('closedback-style'); } catch { return null; }
-}
-
-/** Switches the whole look: map, players' colours and panels. */
-function applyPalette(next: Palette): void {
-  pal = next;
+/** Puts the style's panel colours and legend swatches into CSS. */
+function applyStyle(): void {
   const root = document.documentElement.style;
   for (const [k, v] of Object.entries(pal.ui)) root.setProperty(k, v);
   const h = parseInt(pal.human.slice(1), 16);
@@ -38,30 +32,14 @@ function applyPalette(next: Palette): void {
   root.setProperty('--sw-stale', `rgb(${sw.join(',')})`);
   const u = pal.unexplored;
   root.setProperty('--sw-unknown', `rgb(${Math.round(pal.land[0] * (1 - u[3]) + u[0] * u[3])},${Math.round(pal.land[1] * (1 - u[3]) + u[1] * u[3])},${Math.round(pal.land[2] * (1 - u[3]) + u[2] * u[3])})`);
-  state.setPalette(pal);
-  renderer?.setPalette(pal);
-  $('stylelbl').textContent = pal.name;
-  document.querySelectorAll<HTMLButtonElement>('#styles button').forEach((btn) => btn.classList.toggle('on', btn.dataset.style === pal.id));
-  try { localStorage.setItem('closedback-style', pal.id); } catch { /* not saved */ }
-}
-
-function buildStylePicker(): void {
-  $('styles').innerHTML = PALETTES.map((p) => {
-    const sw = [`rgb(${p.land.join(',')})`, `rgb(${p.sea.join(',')})`, p.human, p.countries.Rome, p.countries.Macedon, p.countries.Britannia, p.tribes[0]];
-    return `<button data-style="${p.id}"><span class="swatch">${sw.map((c) => `<span style="background:${c}"></span>`).join('')}</span><span>${esc(p.name)}</span><small>${esc(p.blurb)}</small></button>`;
-  }).join('');
-  document.querySelectorAll<HTMLButtonElement>('#styles button').forEach((btn) => {
-    btn.onclick = () => applyPalette(paletteById(btn.dataset.style!));
-  });
 }
 
 async function boot(): Promise<void> {
-  // Let the old-map font load so the map labels use it (give up after 2 s).
-  buildStylePicker();
-  applyPalette(pal);
+  applyStyle();
+  // Let the font load so the map labels use it (give up after 2 s).
   try {
     await Promise.race([
-      Promise.all([document.fonts.load('600 20px "Outfit"'), document.fonts.load('600 20px "Fredoka"')]),
+      document.fonts.load('600 20px "Fredoka"'),
       new Promise((r) => setTimeout(r, 2000)),
     ]);
   } catch { /* fall back to system fonts */ }
@@ -265,7 +243,6 @@ function setRatio(r: number): void {
   showRatio();
 }
 $<HTMLInputElement>('ratio').addEventListener('input', (e) => setRatio(Number((e.target as HTMLInputElement).value) / 100));
-$('style').onclick = () => applyPalette(PALETTES[(PALETTES.indexOf(pal) + 1) % PALETTES.length]);
 $('pause').onclick = () => conn?.send({ type: 'pause', paused: !state.paused });
 
 // ------------------------------------------------------------------ input

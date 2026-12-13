@@ -45,16 +45,6 @@ export class Renderer {
     this.fit();
   }
 
-  setPalette(pal: Palette): void {
-    this.pal = pal;
-    const base = buildBaseLayers(this.s.map, pal);
-    this.paper = base.paper;
-    this.sea = base.sea;
-    INK = pal.ink;
-    TOKEN = pal.token;
-    this.s.territoryDirty = true;
-  }
-
   resize(): void {
     this.dpr = window.devicePixelRatio || 1;
     this.canvas.width = Math.round(window.innerWidth * this.dpr);
