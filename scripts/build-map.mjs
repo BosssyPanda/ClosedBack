@@ -135,6 +135,28 @@ for (const e of candidates) {
   if (ra !== rb) { parent[ra] = rb; crossings.push(e); }
   else if (e.d <= SHORT_CROSSING) crossings.push(e);
 }
+// Hand-placed crossings, so no island hangs on one easily held strait.
+// [name, lat, lon, lat, lon]: each end snaps to the nearest coast tile.
+const EXTRA_CROSSINGS = [
+  ['Britain to Brittany', 50.35, -4.15, 48.7, -3.95],
+  ['Britain to the Low Countries', 52.45, 1.75, 52.35, 4.6],
+];
+function nearestCoast(lat, lon) {
+  const px = lonToX(lon) - 0.5, py = latToY(lat) - 0.5;
+  let best = -1, bestD = Infinity;
+  for (const t of coast) {
+    const d = (t % WIDTH - px) ** 2 + (((t / WIDTH) | 0) - py) ** 2;
+    if (d < bestD) { bestD = d; best = t; }
+  }
+  return best;
+}
+for (const [, la, lo, lb, lob] of EXTRA_CROSSINGS) {
+  const ta = nearestCoast(la, lo), tb = nearestCoast(lb, lob);
+  crossings.push({ a: comp[ta], b: comp[tb], d: 0, ta, tb });
+  const ra = find(comp[ta]), rb = find(comp[tb]);
+  if (ra !== rb) parent[ra] = rb;
+}
+
 // Land not joined to the largest piece can never be reached: mark it.
 const main = sizes.indexOf(Math.max(...sizes));
 for (let i = 0; i < grid.length; i++) if (grid[i] && find(comp[i]) !== find(main)) grid[i] = 2;
