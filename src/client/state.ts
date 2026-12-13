@@ -32,12 +32,32 @@ export class ClientState {
   /** Tick when the match clock runs out (World map), or undefined. */
   endTick: number | undefined;
   territoryDirty = true;
+  /** Rows of the map whose drawing changed since the renderer last looked (inclusive; empty when y0 > y1). */
+  dirtyY0 = 0;
+  dirtyY1: number;
+  /** Bumped whenever a view arrives, so the screen knows when to redraw markers. */
+  version = 0;
   knownTiles = 0;
 
   constructor(readonly map: GameMap, private pal: Palette) {
     this.owner = new Uint16Array(map.size);
     this.time = new Int32Array(map.size).fill(-1);
     this.live = new Uint8Array(map.size);
+    this.dirtyY1 = map.height - 1;
+  }
+
+  private markRow(y: number): void {
+    if (y < this.dirtyY0) this.dirtyY0 = y;
+    if (y > this.dirtyY1) this.dirtyY1 = y;
+  }
+
+  /** The rows changed since the last call, or null when nothing changed. */
+  takeDirtyRows(): [number, number] | null {
+    if (this.dirtyY0 > this.dirtyY1) return null;
+    const rows: [number, number] = [this.dirtyY0, this.dirtyY1];
+    this.dirtyY0 = this.map.height;
+    this.dirtyY1 = -1;
+    return rows;
   }
 
   init(m: InitMessage): void {
@@ -59,9 +79,12 @@ export class ClientState {
 
   /** Applies one view; returns the reports that just arrived. */
   apply(v: ViewMessage): Report[] {
-    if (v.players) this.setPlayers(v.players);
+    this.version++;
+    if (v.players) { this.setPlayers(v.players); this.dirtyY0 = 0; this.dirtyY1 = this.map.height - 1; }
+    const w = this.map.width;
     for (let i = 0; i < v.tiles.length; i++) {
       const t = v.tiles[i];
+      this.markRow((t / w) | 0);
       const was = this.owner[t];
       if (was === this.you) this.knownTiles--;
       this.owner[t] = v.owners[i];
@@ -70,6 +93,15 @@ export class ClientState {
     }
     if (v.tiles.length) this.territoryDirty = true;
     if (v.live) {
+      // Only the rows where live sight changed need drawing again (scouts move it every step).
+      const old = this.live, nw = v.live;
+      if (old.length !== nw.length) { this.dirtyY0 = 0; this.dirtyY1 = this.map.height - 1; }
+      else {
+        for (let y = 0; y < this.map.height; y++) {
+          const r = y * w;
+          for (let x = 0; x < w; x++) if (old[r + x] !== nw[r + x]) { this.markRow(y); break; }
+        }
+      }
       this.live = v.live;
       this.sightSources = v.sightSources ?? [];
       this.territoryDirty = true;
