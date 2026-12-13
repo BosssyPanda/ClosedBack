@@ -6,7 +6,7 @@ import { TerrainMarks } from './terrain';
 import type { Palette } from './palette';
 import { formatAge, formatNumber, type ClientState, type Rgb } from './state';
 import { timed } from './perf';
-import { BURST_MS, drawSquad, setArmyColours, type Squad } from './armies';
+import { BURST_MS, drawShip, drawSquad, setArmyColours, type Squad } from './armies';
 
 let INK = '#1e1914';
 let TOKEN = '#efe6cf';
@@ -465,7 +465,7 @@ export class Renderer {
     // The markers on top are drawn again only when something they show changed, or while something moves.
     const flashing = !!this.flash && nowMs < this.flash.until;
     // Marching soldiers walk at about 30 frames a second; riders and flashes get every frame.
-    const marching = s.seen.length > 0 || !!s.me?.attacks.some((a) => a.tip >= 0);
+    const marching = s.seen.length > 0 || s.ships.length > 0 || !!s.me?.attacks.some((a) => a.tip >= 0);
     const moving = s.riders.length > 0 || flashing || (marching && nowMs - this.lastAnim > 33);
     const key = `${cam.x},${cam.y},${cam.zoom},${W},${H},${this.dpr},${s.version},${this.hover},${this.lastPaint},${this.labels.length}`;
     if (!moving && key === this.overlayKey) return;
@@ -715,6 +715,35 @@ export class Renderer {
         },
       });
     }
+    // Ships: a dotted line from our own ships to the beach they will land on.
+    const ships: { x: number; y: number; dir: number; col: string; troops: number; seed: number }[] = [];
+    for (const sh of s.ships) {
+      const key = `ship:${sh.owner}:${sh.id}`;
+      let m = this.marches.get(key);
+      if (!m) { m = { x: sh.x, y: sh.y, dir: 1, max: sh.troops, last: sh.troops, burstAt: -1e9, seen: now }; this.marches.set(key, m); }
+      m.seen = now;
+      if (Math.hypot(sh.x - m.x, sh.y - m.y) > 12) { m.x = sh.x; m.y = sh.y; }
+      const ox = m.x;
+      m.x += (sh.x - m.x) * glide;
+      m.y += (sh.y - m.y) * glide;
+      if (Math.abs(m.x - ox) > 0.002) m.dir = m.x < ox ? -1 : 1;
+      const [x, y] = toS(m.x, m.y);
+      const mine = sh.owner === s.you;
+      if (mine && sh.landing !== undefined) {
+        const [lx, ly] = tileS(sh.landing);
+        ctx.save();
+        ctx.setLineDash([2, 5]);
+        ctx.lineWidth = 1.6;
+        ctx.strokeStyle = 'rgba(255,244,214,0.8)';
+        ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(lx, ly); ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.beginPath(); ctx.arc(lx, ly, 3.2, 0, Math.PI * 2); ctx.fillStyle = 'rgba(255,244,214,0.9)'; ctx.fill();
+        ctx.restore();
+      }
+      if (x < -60 || y < -60 || x > W + 60 || y > H + 60) continue;
+      ships.push({ x, y, dir: m.dir, col: mine ? meCol : s.players.get(sh.owner)?.color ?? '#888', troops: sh.troops, seed: sh.id % 13 });
+    }
+    for (const sh of ships) drawShip(ctx, sh, now);
     for (const [k, m] of this.marches) if (now - m.seen > 3000) this.marches.delete(k);
     for (const it of squads) if (it.arrow) drawArrow(ctx, it.arrow[0], it.arrow[1], it.arrow[2], it.arrow[3], 'rgba(255,238,200,0.75)');
     squads.sort((a, b) => a.sq.y - b.sq.y);

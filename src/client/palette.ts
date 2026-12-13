@@ -28,7 +28,6 @@ export interface Palette {
   coast: Rgb3;
   ripple: Rgb3;
   rippleAlpha: number;
-  crossing: string;
   // Map writing
   mapFont: string;
   /** Numbers on the map (troops under names). */
@@ -80,7 +79,6 @@ export const STYLE: Palette = {
   coast: [24, 31, 40],
   ripple: [104, 122, 140],
   rippleAlpha: 0.32,
-  crossing: 'rgba(222,198,138,0.8)',
   mapFont: CINZEL,
   uiFont: '"Alegreya Sans", "Gill Sans", "Segoe UI", sans-serif',
   regionLabel: 'rgba(60,52,40,0.26)',

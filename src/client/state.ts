@@ -1,5 +1,5 @@
 import { GameMap } from '../game/map';
-import type { InitMessage, KnownBuilding, PlayerInfo, Report, RiderView, SeenAttack, ViewMessage } from '../game/protocol';
+import type { InitMessage, KnownBuilding, PlayerInfo, Report, RiderView, SeenAttack, ShipView, ViewMessage } from '../game/protocol';
 import { TICK_MS } from '../game/config';
 import type { Palette } from './palette';
 
@@ -22,6 +22,8 @@ export class ClientState {
   buildings: KnownBuilding[] = [];
   riders: RiderView[] = [];
   seen: SeenAttack[] = [];
+  /** Our ships and the ones we can see at sea. */
+  ships: ShipView[] = [];
   reports: Report[] = [];
   me: ViewMessage['me'] | null = null;
   tick = 0;
@@ -116,6 +118,7 @@ export class ClientState {
     if (v.intel) for (const e of v.intel) this.intel.set(e.id, { troops: e.troops, tick: e.tick });
     this.riders = v.riders;
     this.seen = v.seen ?? [];
+    this.ships = v.ships ?? [];
     this.me = v.me;
     if (v.tick !== this.tick) this.tickAt = performance.now();
     this.tick = v.tick;

@@ -327,14 +327,14 @@ function hash(n: number): number {
 }
 
 /** Troops still marching, with a strength bar along the bottom of the counter. */
-function counter(ctx: CanvasRenderingContext2D, x: number, y: number, sq: Squad): void {
+function counter(ctx: CanvasRenderingContext2D, x: number, y: number, sq: Squad, bar = true): void {
   const text = formatTroops(sq.troops);
   ctx.font = '700 12px "Alegreya Sans", sans-serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   const w = Math.max(30, ctx.measureText(text).width + 12);
   ctx.beginPath();
-  ctx.roundRect(x - w / 2, y - 8, w, 19, 5);
+  ctx.roundRect(x - w / 2, y - 8, w, bar ? 19 : 16, 5);
   ctx.fillStyle = 'rgba(28,25,20,0.92)';
   ctx.fill();
   ctx.lineWidth = 1.3;
@@ -342,6 +342,7 @@ function counter(ctx: CanvasRenderingContext2D, x: number, y: number, sq: Squad)
   ctx.stroke();
   ctx.fillStyle = '#efe6d2';
   ctx.fillText(text, x, y + 0.5);
+  if (!bar) return;
   const bw = w - 6, k = Math.max(0, Math.min(1, sq.strength));
   ctx.fillStyle = 'rgba(255,255,255,0.12)';
   ctx.fillRect(x - bw / 2, y + 7, bw, 2.5);
@@ -394,4 +395,63 @@ export function formatTroops(n: number): string {
   if (n >= 10000) return `${Math.round(n / 1000)}k`;
   if (n >= 1000) return `${(n / 1000).toFixed(1)}k`;
   return String(Math.round(n));
+}
+
+export interface ShipSprite {
+  x: number;
+  y: number;
+  dir: number;
+  col: string;
+  troops: number;
+  seed: number;
+}
+
+/** A small sailing ship in the realm's colours, rocking on the waves, with the troops on board. */
+export function drawShip(ctx: CanvasRenderingContext2D, sh: ShipSprite, t: number): void {
+  const rock = Math.sin(t * 0.004 + sh.seed) * 0.06;
+  const bob = Math.sin(t * 0.005 + sh.seed * 2) * 0.8;
+  ctx.save();
+  ctx.translate(sh.x, sh.y);
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  // Wake: two pale lines trailing behind.
+  ctx.strokeStyle = 'rgba(240,246,250,0.55)';
+  ctx.lineWidth = 1.2;
+  for (const k of [1, -1]) {
+    ctx.beginPath();
+    ctx.moveTo(-9 * sh.dir, 3);
+    ctx.quadraticCurveTo(-16 * sh.dir, 3 + k * 3, -24 * sh.dir, 3 + k * 6);
+    ctx.stroke();
+  }
+  ctx.save();
+  ctx.translate(0, bob);
+  ctx.rotate(rock);
+  ctx.scale(sh.dir * SIZE, SIZE);
+  ctx.strokeStyle = INK;
+  ctx.lineWidth = 1;
+  ctx.fillStyle = WOOD; // hull
+  ctx.beginPath();
+  ctx.moveTo(-10, -2); ctx.lineTo(10, -2); ctx.quadraticCurveTo(9, 3, 5, 4); ctx.lineTo(-7, 4); ctx.quadraticCurveTo(-10, 2, -10, -2);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = sh.col; // stripe along the hull
+  ctx.fillRect(-8.5, -1, 17, 1.6);
+  ctx.strokeStyle = INK;
+  ctx.lineWidth = 1.3;
+  ctx.beginPath(); ctx.moveTo(0, -2); ctx.lineTo(0, -19); ctx.stroke(); // mast
+  ctx.fillStyle = sh.col; // square sail, bellied by the wind
+  ctx.lineWidth = 0.9;
+  ctx.beginPath();
+  ctx.moveTo(-6, -17); ctx.lineTo(6, -17); ctx.quadraticCurveTo(8, -11, 6, -5); ctx.lineTo(-6, -5); ctx.quadraticCurveTo(-4, -11, -6, -17);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = TOKEN; // emblem disc on the sail
+  ctx.beginPath(); ctx.arc(0.5, -11, 2.6, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#e0b860';
+  ctx.beginPath(); ctx.moveTo(0, -19); ctx.lineTo(4, -20.5); ctx.lineTo(0, -22); ctx.closePath(); ctx.fill(); // pennant
+  ctx.restore();
+  counter(ctx, 0, 18, { x: 0, y: 0, dir: sh.dir, col: sh.col, unit: 'infantry', troops: sh.troops, strength: 1, fight: null, burst: -1, seed: 0 }, false);
+  ctx.restore();
 }

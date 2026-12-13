@@ -17,7 +17,7 @@ export interface Relief { w: number; h: number; data: Uint8Array }
 export interface BaseLayers {
   paper: HTMLCanvasElement; // land colours (no shading)
   shade: HTMLCanvasElement; // hill shading, drawn with 'soft-light' over land and territory
-  sea: HTMLCanvasElement; // sea, coastline, crossings; transparent over land
+  sea: HTMLCanvasElement; // sea, coastline and sea names; transparent over land
   mistTexture: HTMLCanvasElement; // cloudy white, cut to unseen land by the renderer
   thumb: HTMLCanvasElement; // small finished map for the minimap
 }
@@ -248,27 +248,7 @@ export function buildBaseLayers(map: GameMap, pal: Palette, relief: Relief | nul
     }
   }
   sc.putImageData(img, 0, 0);
-  // Sea crossings as dotted routes.
-  sc.strokeStyle = pal.crossing;
-  sc.lineWidth = S * 0.42;
-  sc.lineCap = 'round';
-  sc.setLineDash([S * 0.2, S * 1.1]);
-  for (const [a, b] of map.crossings) {
-    const ax = (map.x(a) + 0.5) * S, ay = (map.y(a) + 0.5) * S, bx = (map.x(b) + 0.5) * S, by = (map.y(b) + 0.5) * S;
-    sc.beginPath();
-    if (map.wrapsAround(a, b)) {
-      // The route leaves one edge of the world and comes back at the other: draw both ends out to the edge.
-      const [lx, ly, rx, ry] = ax < bx ? [ax, ay, bx, by] : [bx, by, ax, ay];
-      const stub = 14 * S;
-      sc.moveTo(lx, ly); sc.lineTo(lx - stub, ly);
-      sc.moveTo(rx, ry); sc.lineTo(rx + stub, ry);
-    } else {
-      sc.moveTo(ax, ay);
-      sc.lineTo(bx, by);
-    }
-    sc.stroke();
-  }
-  sc.setLineDash([]);
+  // No dotted sea crossings any more: troops cross the sea only by ship, from a port.
   // Sea names.
   sc.fillStyle = pal.seaLabel;
   sc.textAlign = 'center';

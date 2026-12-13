@@ -1,7 +1,8 @@
 import { CUT_OFF, GameMap, GROUND } from './game/map';
 import type { BuildingType, Report, ResearchId, ServerMessage, UnitType } from './game/protocol';
-import { BUILDING_GAP, DEFAULT_DIFFICULTY, DIFFICULTY, MIN_POST_TROOPS, RESEARCH, SCOUT_GOLD, UNITS, troopGrowth, type Difficulty } from './game/config';
+import { BUILDING_GAP, DEFAULT_DIFFICULTY, DIFFICULTY, MAX_SHIPS, MIN_POST_TROOPS, RESEARCH, SCOUT_GOLD, SHIP_MIN_TROOPS, UNITS, troopGrowth, type Difficulty } from './game/config';
 import { DEFAULT_MAP, loadMap } from './map';
+import { landmassOf } from './game/ships';
 import { reliefUrl } from './map/relief';
 import { mountMapPicker } from './client/mappicker';
 import { connectSolo, Connection } from './client/connection';
@@ -658,6 +659,35 @@ function refreshMenu(): void {
 $('menu').addEventListener('pointerdown', () => { menuPressed = true; });
 window.addEventListener('pointerup', () => { menuPressed = false; });
 
+/** Pieces of land where we hold ground, worked out at most once a second (land elsewhere is across the sea). */
+let massCache = { at: -1e9, set: new Set<number>() };
+function ourLandmasses(): Set<number> {
+  const now = performance.now();
+  if (now - massCache.at < 1000) return massCache.set;
+  const mass = landmassOf(map), set = new Set<number>(), o = state.owner, me = state.you;
+  for (let t = 0; t < o.length; t++) if (o[t] === me) set.add(mass[t]);
+  massCache = { at: now, set };
+  return set;
+}
+/** True for land on another island or continent than any of ours: troops get there only by ship. */
+function acrossSea(tile: number): boolean {
+  const m = landmassOf(map)[tile];
+  return m >= 0 && !ourLandmasses().has(m);
+}
+function portCount(): number {
+  return state.buildings.reduce((n, b) => n + (b.owner === state.you && b.type === 'port' ? 1 : 0), 0);
+}
+function shipsAtSea(): number {
+  return state.ships.reduce((n, sh) => n + (sh.owner === state.you ? 1 : 0), 0);
+}
+/** Why a ship cannot sail with this order, or '' when it can. */
+function shipProblem(troops: number): string {
+  if (!portCount()) return 'Needs a port: build one on our coast (key N)';
+  if (shipsAtSea() >= MAX_SHIPS) return `All ${MAX_SHIPS} ships are at sea`;
+  if (troops < SHIP_MIN_TROOPS) return `A ship needs at least ${SHIP_MIN_TROOPS} troops`;
+  return '';
+}
+
 /** The troop type a march uses: archers and scouts do not march, and a type we cannot field yet falls back to infantry. */
 function marchUnitFor(me: NonNullable<typeof state.me>): UnitType {
   return unit === 'archers' || unit === 'scouts' || !me.units[unit] ? 'infantry' : unit;
@@ -675,7 +705,7 @@ function quickOrder(tile: number, sx: number, sy: number): void {
   closeMenu();
   if (placing) { if (map.isLand(tile)) placeBuilding(tile, sx, sy); return; }
   if (!map.isLand(tile)) {
-    if (map.terrain[tile] === CUT_OFF) showBanner('A far island. No crossing reaches it.', 2500);
+    if (map.terrain[tile] === CUT_OFF) showBanner('A far island. Our ships cannot land there.', 2500);
     return;
   }
   const o = state.owner[tile];
@@ -699,10 +729,13 @@ function quickOrder(tile: number, sx: number, sy: number): void {
   const marchUnit = marchUnitFor(me);
   const gold = Math.ceil((troops / 1000) * UNITS[marchUnit].goldPer1000);
   if (troops < 1) { ping(sx, sy, 'No troops to send', true); return; }
+  const bySea = acrossSea(tile);
+  if (bySea) { const why = shipProblem(troops); if (why) { ping(sx, sy, why, true); return; } }
   if (gold > me.gold) { ping(sx, sy, `${unitName(marchUnit)} need ${formatNumber(gold)} gold (have ${formatNumber(me.gold)})`, true); return; }
-  // The order names the owner we saw; land never seen is a march into the unknown.
+  // The order names the owner we saw; land never seen is a march into the unknown. Land across
+  // the sea: the rules send the troops by ship from our nearest port.
   conn?.send({ type: 'intent', intent: { type: 'attack', tile, ratio, unit: marchUnit, ...(seen ? { expect: o } : {}) } });
-  const verb = !seen ? 'Into the unknown' : o === 0 ? 'Settling' : `Attacking ${name}`;
+  const verb = bySea ? `Ship sails to ${name}` : !seen ? 'Into the unknown' : o === 0 ? 'Settling' : `Attacking ${name}`;
   ping(sx, sy, `${verb} · ${formatNumber(troops)} ${unitName(marchUnit).toLowerCase()}`);
 }
 
@@ -724,7 +757,7 @@ function openMenu(tile: number, sx: number, sy: number, refresh = false): void {
   if (!me || !me.alive) return;
   const town = map.nearestTown(tile);
   if (!map.isLand(tile)) {
-    if (map.terrain[tile] === CUT_OFF) { showBanner('A far island. No crossing reaches it.', 2500); }
+    if (map.terrain[tile] === CUT_OFF) { showBanner('A far island. Our ships cannot land there.', 2500); }
     closeMenu();
     return;
   }
@@ -762,13 +795,22 @@ function openMenu(tile: number, sx: number, sy: number, refresh = false): void {
     const verb = !seen ? 'March into the unknown' : o === 0 ? 'Settle this land' : `Attack ${state.name(o).replace(/^The /, 'the ')}`;
     const gold = Math.ceil((troops / 1000) * UNITS[marchUnit].goldPer1000);
     const scoutBtn = `<button data-act="scout" ${me.gold < SCOUT_GOLD ? 'disabled' : ''}><span class="ico">${ICONS.scouts}</span>Send ${esc(unitName('scouts').toLowerCase())} here<span class="cost">${SCOUT_GOLD} gold</span></button>`;
-    const attackBtn = `<button data-act="attack" data-u="${marchUnit}" ${gold > me.gold ? 'disabled' : ''}><span class="ico">${ICONS[marchUnit]}</span>${esc(verb)}<span class="cost">${formatNumber(troops)} ${esc(unitName(marchUnit).toLowerCase())}${gold ? ` · ${formatNumber(gold)} gold` : ''}</span></button>`;
+    const bySea = acrossSea(tile), why = bySea ? shipProblem(troops) : '';
+    const attackBtn = bySea
+      ? `<button data-act="sail" data-u="${marchUnit}" ${why || gold > me.gold ? 'disabled' : ''} title="${esc(why || 'A ship takes the troops from our nearest port')}"><span class="ico">${ICONS.port}</span>Sail here${why ? '' : ` and ${!seen || o === 0 ? 'land' : 'attack'}`}<span class="cost">${why ? esc(why) : `${formatNumber(troops)} ${esc(unitName(marchUnit).toLowerCase())}${gold ? ` · ${formatNumber(gold)} gold` : ''}`}</span></button>`
+      : `<button data-act="attack" data-u="${marchUnit}" ${gold > me.gold ? 'disabled' : ''}><span class="ico">${ICONS[marchUnit]}</span>${esc(verb)}<span class="cost">${formatNumber(troops)} ${esc(unitName(marchUnit).toLowerCase())}${gold ? ` · ${formatNumber(gold)} gold` : ''}</span></button>`;
+    // Coast on our own side of the sea can also be reached by ship, past whatever lies between.
+    const coastal = !bySea && portCount() > 0 && (() => { let c = false; map.forNeighbors(tile, (n) => { if (!map.isLand(n)) c = true; }); return c; })();
+    const coastWhy = coastal ? shipProblem(troops) : '';
+    const coastSail = coastal
+      ? `<button data-act="sail" data-u="${marchUnit}" ${coastWhy || gold > me.gold ? 'disabled' : ''} title="${esc(coastWhy || 'A ship takes the troops along the coast from our nearest port')}"><span class="ico">${ICONS.port}</span>Sail here<span class="cost">${coastWhy ? esc(coastWhy) : `${formatNumber(troops)} ${esc(unitName(marchUnit).toLowerCase())}`}</span></button>`
+      : '';
     const note = unit === 'archers'
       ? 'Archers guard our own land; this march uses infantry.'
       : !me.units[unit] ? `No ${unitName(unit).toLowerCase()} yet; this march uses infantry.`
       : '';
     html = `<div class="head"><b>${esc(who)}</b><span>near ${esc(town)} · ${groundName(tile)}${age}</span></div>${general}
-      ${unit === 'scouts' ? scoutBtn + attackBtn : attackBtn + scoutBtn}
+      ${unit === 'scouts' ? scoutBtn + attackBtn : attackBtn + scoutBtn}${coastSail}
       ${note ? `<div class="note">${esc(note)}</div>` : ''}`;
   }
   menu.innerHTML = html;
@@ -785,6 +827,7 @@ function openMenu(tile: number, sx: number, sy: number, refresh = false): void {
       const act = b.dataset.act!;
       // The order names the owner this menu showed; land never seen is a march into the unknown.
       if (act === 'attack') conn?.send({ type: 'intent', intent: { type: 'attack', tile, ratio, unit: b.dataset.u as UnitType, ...(seen ? { expect: o } : {}) } });
+      else if (act === 'sail') conn?.send({ type: 'intent', intent: { type: 'sail', tile, ratio, unit: b.dataset.u as UnitType, ...(seen ? { expect: o } : {}) } });
       else if (act === 'scout') conn?.send({ type: 'intent', intent: { type: 'scout', tile } });
       else if (act === 'post') conn?.send({ type: 'intent', intent: { type: 'post', tile, ratio } });
       else if (act === 'recall') {
@@ -914,6 +957,7 @@ function updateHover(t: number): void {
     else hint = seen && o === state.you
       ? (unit === 'archers' ? `Click: post ${troops} archers here` : 'Click: build here · right click: more')
       : unit === 'scouts' ? `Click: send scouts (${SCOUT_GOLD} gold)`
+      : acrossSea(t) ? (shipProblem(Math.floor(me.troops * ratio)) || `Click: sail with ${troops} ${unitName(marchUnitFor(me)).toLowerCase()}`)
       : `Click: ${!seen ? 'march in' : o === 0 ? 'settle' : 'attack'} with ${troops} ${unitName(marchUnitFor(me)).toLowerCase()}`;
   }
   // The holder's crest; plain for empty land, a question mark for land never seen.
