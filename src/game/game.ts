@@ -619,6 +619,9 @@ export class Game {
     p.counts[type]++;
     if (type === 'tower') p.sightDirty = true; // it sees from the next tick
     for (const k of this.knowledge.values()) {
+      // A fallen realm's knowledge is frozen, as in flushChanges (its old sight no longer looks).
+      const viewer = this.players[k.playerId];
+      if (!viewer.alive && viewer.spawned) continue;
       if (k.live[tile] || k.playerId === playerId) k.setBuilding(tile, b);
     }
   }

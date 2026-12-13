@@ -1,18 +1,21 @@
 import { describe, expect, it } from 'vitest';
 import { SPAWN_RADIUS } from '../../src/game/config';
 import { Lobby } from '../../server/lobby';
-import { Bot, Referee, Screen, checkText, makeMatch } from './harness';
+import { Bot, Referee, Screen, checkText, makeMatch, pickStarts } from './harness';
 import { map } from '../helpers';
 
 // Starting spots: Gaul, the Rhine and Aquitaine (all well away from Rome, Macedon and Britannia).
 const STARTS: [number, number][] = [[48.8, 2.3], [49.5, 8.5], [45.6, 0.2]];
 
-async function play(ticks: number, opts: { dropAt?: number; backAt?: number; onTick?: (n: number, g: import('../../src/game/game').Game) => void } = {}) {
+async function play(ticks: number, opts: { dropAt?: number; backAt?: number; classic?: boolean; map?: string; onTick?: (n: number, g: import('../../src/game/game').Game) => void } = {}) {
   const lobby = new Lobby({ seed: () => 7 });
-  const { clients, room, game: g } = await makeMatch(lobby, ['Ana', 'Ben', 'Cleo'], { maxPlayers: 6, fillAI: true });
+  const { clients, room, game: g } = await makeMatch(lobby, ['Ana', 'Ben', 'Cleo'], { maxPlayers: 6, fillAI: true, ...(opts.map ? { map: opts.map } : {}) });
   const ids = room.members.map((m) => m.playerId);
   const ref = new Referee(g, ids);
-  let bots = clients.map((c, i) => new Bot(c, ids[i], STARTS[i], 100 + i));
+  const starts: ([number, number] | number)[] = opts.map ? pickStarts(g, 3) : STARTS;
+  expect(starts.length).toBe(3);
+  let bots = clients.map((c, i) => new Bot(c, ids[i], starts[i], 100 + i, g.map));
+  if (opts.classic) for (const b of bots) b.newRules = false;
   const screens = bots.map((b) => b.screen);
   const textsChecked = { n: 0 };
   const process = () => {
@@ -43,7 +46,8 @@ async function play(ticks: number, opts: { dropAt?: number; backAt?: number; onT
       const fresh = new FakeClient(lobby, 'Ben');
       fresh.token = clients[1].token;
       clients[1] = fresh;
-      bots[1] = new Bot(fresh, ids[1], STARTS[1], 999);
+      bots[1] = new Bot(fresh, ids[1], starts[1], 999, g.map);
+      if (opts.classic) bots[1].newRules = false;
       bots[1].spawned = true;
       await fresh.send({ type: 'resume', code: room.code, token: fresh.token });
       reconnected = true;
@@ -56,13 +60,16 @@ async function play(ticks: number, opts: { dropAt?: number; backAt?: number; onT
     ref.record();
     if (g.phase === 'ended') break;
   }
-  return { lobby, room, g, ids, ref, clients, screens, textsChecked };
+  const used = new Set(bots.flatMap((b) => [...b.used]));
+  return { lobby, room, g, ids, ref, clients, screens, textsChecked, used };
 }
 
 describe('multiplayer fog of war', () => {
   it('each of three players is only ever sent what their own sight, marches and riders told them (8 minutes)', async () => {
-    const { g, ids, ref, screens, textsChecked } = await play(300 + 4800);
+    const { g, ids, ref, screens, textsChecked, used } = await play(300 + 4800);
     expect(g.phase).not.toBe('spawn');
+    // The bots used the newer rules too, so those news paths were refereed as well.
+    for (const k of ['scout', 'post', 'research', 'attack:cavalry']) expect(used, k).toContain(k);
     // The checks above ran on every tile of every message; make sure every kind of news happened.
     expect(ref.counts.tiles).toBeGreaterThan(30000);
     expect(ref.counts.live).toBeGreaterThan(0);
@@ -129,8 +136,9 @@ describe('multiplayer fog of war', () => {
   it('a player who drops is played by the AI after 30 s, and gets back exactly their own knowledge', async () => {
     const dropAt = 1500, backAt = 2400;
     const tilesAt: Record<string, number> = {};
+    // Classic bots: with scouts and posts in play, Ben can fall before the drop, and then there is no realm to hand over.
     const { g, room, ids, clients, ref } = await play(2700, {
-      dropAt, backAt,
+      dropAt, backAt, classic: true,
       onTick: (n, game) => {
         if (n === dropAt + 300) { tilesAt.takeover = game.players[2].tiles; tilesAt.ai = game.players[2].aiControl ? 1 : 0; }
         if (n === dropAt + 299) tilesAt.before = game.players[2].aiControl ? 1 : 0;
@@ -162,6 +170,17 @@ describe('multiplayer fog of war', () => {
     expect(v.tiles.length).toBeGreaterThan(500);
     expect(v.tiles.length).toBeLessThanOrEqual(known);
     expect(ref.counts.rider).toBeGreaterThan(0);
+  }, 240000);
+
+  it.each(['mediterranean', 'mideast', 'seasia'])('on the %s map, too, players are only sent what they may know (4 minutes)', async (id) => {
+    const { g, ref, textsChecked, used } = await play(300 + 2400, { map: id });
+    expect(g.map.width).not.toBe(map.width); // really another map than the Europe test map
+    expect(g.phase).not.toBe('spawn');
+    expect(ref.counts.tiles).toBeGreaterThan(10000);
+    expect(ref.counts.live).toBeGreaterThan(0);
+    expect(ref.counts.march).toBeGreaterThan(0);
+    expect(textsChecked.n).toBeGreaterThan(5);
+    expect(used).toContain('scout');
   }, 240000);
 
   it('the referee really catches a leak', async () => {

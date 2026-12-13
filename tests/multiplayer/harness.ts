@@ -4,7 +4,8 @@
  * that player was allowed to know.
  */
 import { expect } from 'vitest';
-import { ATTACK_REVEAL, SPAWN_RADIUS } from '../../src/game/config';
+import { ATTACK_REVEAL, MIN_POST_TROOPS, RESEARCH, SCOUT_GOLD, SPAWN_RADIUS } from '../../src/game/config';
+import type { GameMap } from '../../src/game/map';
 import type { Game, Rider } from '../../src/game/game';
 import type { Intent, ViewMessage } from '../../src/game/protocol';
 import { Rng } from '../../src/game/rng';
@@ -61,13 +62,17 @@ export class FakeClient {
 
 /** What one screen holds after applying every view it received. */
 export class Screen {
-  owner = new Uint16Array(map.size);
-  time = new Int32Array(map.size).fill(-1);
-  live: Uint8Array<ArrayBufferLike> = new Uint8Array(map.size);
+  owner: Uint16Array;
+  time: Int32Array;
+  live: Uint8Array<ArrayBufferLike>;
   own = new Set<number>();
   me: ViewMessage['me'] | null = null;
   phase: ViewMessage['phase'] = 'spawn';
-  constructor(public you: number) {}
+  constructor(public you: number, size = map.size) {
+    this.owner = new Uint16Array(size);
+    this.time = new Int32Array(size).fill(-1);
+    this.live = new Uint8Array(size);
+  }
   apply(v: ViewMessage): void {
     for (let i = 0; i < v.tiles.length; i++) {
       const t = v.tiles[i];
@@ -81,13 +86,20 @@ export class Screen {
   }
 }
 
-/** Plays like a person would: only from its own screen. */
+/**
+ * Plays like a person would: only from its own screen. Besides marching and towers it uses the
+ * newer rules now and then (scouts, archer posts, stables and cavalry, research), so their
+ * news paths are checked by the referee too.
+ */
 export class Bot {
   screen: Screen;
   rng: Rng;
   spawned = false;
-  constructor(readonly client: FakeClient, you: number, readonly start: [number, number], seed: number) {
-    this.screen = new Screen(you);
+  /** start: latitude/longitude on the Europe test map, or a tile on `gmap`. */
+  /** Off: march and build towers only, like the first prototype's players (steadier for long survival tests). */
+  newRules = true;
+  constructor(readonly client: FakeClient, you: number, readonly start: [number, number] | number, seed: number, readonly gmap: GameMap = map) {
+    this.screen = new Screen(you, gmap.size);
     this.rng = new Rng(seed);
   }
   async act(tick: number): Promise<void> {
@@ -96,26 +108,58 @@ export class Bot {
     if (s.phase === 'spawn') {
       if (!this.spawned) {
         this.spawned = true;
-        await this.client.send({ type: 'intent', intent: { type: 'spawn', tile: at(...this.start) } });
+        const tile = typeof this.start === 'number' ? this.start : at(...this.start);
+        await this.client.send({ type: 'intent', intent: { type: 'spawn', tile } });
       }
       return;
     }
     if (s.phase !== 'playing' || tick % 15 !== 0) return;
     const own = [...s.own];
     if (!own.length) return;
-    if (me.gold >= me.costs.tower && this.rng.next() < 0.25) {
+    const m = this.gmap, roll = this.rng.next();
+    if (me.gold >= me.costs.tower && roll < 0.2) {
       await this.send({ type: 'build', tile: this.rng.pick(own), building: 'tower' });
       return;
     }
-    if (me.troops / me.cap < 0.4 || me.attacks.length >= 2) return;
+    if (!this.newRules) return this.march(0.4);
+    if (!me.counts.stables && me.gold >= me.costs.stables && roll < 0.3) {
+      await this.send({ type: 'build', tile: this.rng.pick(own), building: 'stables' });
+      return;
+    }
+    if (!me.research && !me.done.includes('relays') && me.gold >= RESEARCH.relays.gold && roll < 0.35) {
+      await this.send({ type: 'research', item: 'relays' });
+      return;
+    }
+    if (me.gold >= SCOUT_GOLD && me.scouts.length === 0 && roll < 0.45) {
+      // A spot a little beyond our land, maybe somewhere we have never seen.
+      const from = this.rng.pick(own);
+      const x = m.x(from) + this.rng.int(31) - 15, y = m.y(from) + this.rng.int(31) - 15;
+      if (x >= 0 && y >= 0 && x < m.width && y < m.height) {
+        const t = y * m.width + x;
+        if (m.isLand(t) && s.owner[t] !== s.you) { await this.send({ type: 'scout', tile: t }); return; }
+      }
+    }
+    if (me.posts.length < 2 && me.troops > MIN_POST_TROOPS * 3 && roll < 0.5) {
+      const edge = own.find((t) => { let e = false; m.forNeighbors(t, (n) => { if (m.isLand(n) && s.owner[n] !== s.you) e = true; }); return e; });
+      if (edge !== undefined) { await this.send({ type: 'post', tile: edge, ratio: 0.1 }); return; }
+    }
+    await this.march(0.4);
+  }
+  private async march(minShare: number): Promise<void> {
+    const s = this.screen, me = s.me!, m = this.gmap, own = [...s.own];
+    if (me.troops / me.cap < minShare || me.attacks.length >= 2) return;
+    const unit = this.newRules && me.units.cavalry && this.rng.next() < 0.3 ? 'cavalry' : 'infantry';
     for (let i = 0; i < 40; i++) {
       const t = this.rng.pick(own);
       let target = -1;
-      map.forNeighbors(t, (n) => { if (s.owner[n] !== s.you || s.time[n] < 0) target = n; });
-      if (target >= 0) { await this.send({ type: 'attack', tile: target, ratio: 0.35 }); return; }
+      m.forNeighbors(t, (n) => { if (s.owner[n] !== s.you || s.time[n] < 0) target = n; });
+      if (target >= 0) { await this.send({ type: 'attack', tile: target, ratio: 0.35, unit }); return; }
     }
   }
+  /** Kinds of intent this bot has sent (attacks by troop type), so tests can see the new rules were used. */
+  used = new Set<string>();
   private send(intent: Intent): Promise<void> {
+    this.used.add(intent.type === 'attack' ? `attack:${intent.unit ?? 'infantry'}` : intent.type);
     return this.client.send({ type: 'intent', intent });
   }
 }
@@ -136,7 +180,7 @@ export class Referee {
 
   constructor(readonly g: Game, readonly players: number[]) {
     this.truth = new TruthLog(g);
-    for (const id of players) this.liveHistory.set(id, [{ tick: -1, mask: new Uint8Array(map.size) }]);
+    for (const id of players) this.liveHistory.set(id, [{ tick: -1, mask: new Uint8Array(g.map.size) }]);
     this.record();
   }
 
@@ -181,7 +225,7 @@ export class Referee {
 
   private claimedNear(id: number, t: number, tick: number): boolean {
     let yes = false;
-    map.forRadius(t, ATTACK_REVEAL, (n) => {
+    this.g.map.forRadius(t, ATTACK_REVEAL, (n) => {
       if (!yes && this.truth.claimedAt(n, tick, id)) yes = true;
     });
     return yes;
@@ -196,7 +240,7 @@ export class Referee {
       expect(time, `player ${id} tile ${t}: news from the future`).toBeLessThanOrEqual(now);
       expect(time, `player ${id} tile ${t}: sent a tile it never saw`).toBeGreaterThanOrEqual(0);
       expect(owner, `player ${id} tile ${t}: wrong owner for tick ${time}`).toBe(this.truth.ownerAt(t, time));
-      if (time === 0 && this.starts.some((s) => map.dist(s, t) <= SPAWN_RADIUS + 1)) { this.counts.start++; continue; }
+      if (time === 0 && this.starts.some((s) => g.map.dist(s, t) <= SPAWN_RADIUS + 1)) { this.counts.start++; continue; }
       if (this.liveAt(id, time)[t] || this.liveAt(id, time - 1)[t]) { this.counts.live++; continue; }
       if (this.claimedNear(id, t, time)) { this.counts.march++; continue; }
       const r = (this.delivered.get(id) ?? []).find((x) => x.departTick === time && x.arriveTick <= now && x.snapTiles.includes(t));
@@ -262,13 +306,32 @@ export function checkText(msg: ServerNetMessage, ownToken: string, ownPlayerId: 
   }
 }
 
+/**
+ * Start tiles for bots on any map: open land with room around it, clear of the countries'
+ * capitals and of each other. Chosen before anyone spawns, from what every player may know
+ * (the map itself and the public country starts).
+ */
+export function pickStarts(g: Game, n: number): number[] {
+  const m = g.map, out: number[] = [];
+  const homes = g.players.filter((p) => p && p.kind === 'country' && p.home >= 0).map((p) => p.home);
+  const step = 7919; // walks the whole map in a scattered order
+  for (let i = 0, t = 0; i < m.size && out.length < n; i++, t = (t + step) % m.size) {
+    if (!m.isLand(t) || g.owner[t] !== 0) continue;
+    if (homes.some((h) => m.dist(h, t) < 45) || out.some((o) => m.dist(o, t) < 40)) continue;
+    let land = 0;
+    m.forRadius(t, 8, (x) => { if (m.isLand(x) && g.owner[x] === 0) land++; });
+    if (land >= 180) out.push(t);
+  }
+  return out;
+}
+
 /** Sets up a room with `n` players through the lobby and starts the match. */
 export async function makeMatch(lobby: Lobby, names: string[], settings?: Record<string, unknown>) {
   const clients = names.map((n) => new FakeClient(lobby, n));
   await clients[0].send({ type: 'create', name: names[0] });
   const code = clients[0].code;
-  // The tests place players by latitude and longitude on the Europe test map.
-  await clients[0].send({ type: 'settings', settings: { map: 'europe' } });
+  // Unless a test names another map, players are placed by latitude and longitude on the Europe test map.
+  await clients[0].send({ type: 'settings', settings: { map: typeof settings?.map === 'string' ? settings.map : 'europe' } });
   if (settings && typeof settings.maxPlayers === 'number') await clients[0].send({ type: 'settings', settings: { maxPlayers: Math.max(settings.maxPlayers, names.length) } });
   for (const c of clients.slice(1)) await c.send({ type: 'join', code, name: c.label });
   if (settings) await clients[0].send({ type: 'settings', settings });
