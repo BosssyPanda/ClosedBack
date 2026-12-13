@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { GameMap, GROUND, LAND, tileAtLatLon } from '../src/game/map';
+import { forSeaNeighbors } from '../src/game/ships';
 import { Game } from '../src/game/game';
 import { Session } from '../src/game/session';
 import { EUROPE, MAPS, loadMap } from '../src/map';
@@ -9,13 +10,21 @@ import type { ClientMessage, InitMessage } from '../src/game/protocol';
 const maps = await Promise.all(MAPS.map(async (m) => ({ info: m, map: new GameMap(await loadMap(m.id)) })));
 
 /** Every playable tile reachable from `start` over land and sea crossings. */
+/** Tiles reachable from start by marching over land and sailing over the sea (ports go on any coast). */
 function reachable(map: GameMap, start: number): Uint8Array {
   const seen = new Uint8Array(map.size);
   const stack = [start];
   seen[start] = 1;
+  const visit = (n: number) => { if (!seen[n]) { seen[n] = 1; stack.push(n); } };
   while (stack.length) {
     const t = stack.pop()!;
-    map.forNeighbors(t, (n) => { if (!seen[n]) { seen[n] = 1; stack.push(n); } });
+    if (map.isLand(t)) {
+      map.forNeighbors(t, visit);
+      forSeaNeighbors(map, t, visit); // a ship can leave from this coast
+    } else {
+      forSeaNeighbors(map, t, visit);
+      map.forNeighbors(t, visit); // and land here
+    }
   }
   return seen;
 }
@@ -27,7 +36,7 @@ describe.each(maps)('map $info.id', ({ info, map }) => {
     expect(map.countries.map((c) => c.name)).toEqual(info.countries);
   });
 
-  it('is one connected land: every playable tile can be reached from every country', () => {
+  it('every playable tile can be reached from every country, over land or by ship', () => {
     const seen = reachable(map, map.countries[0].tile);
     let missing = 0;
     for (let t = 0; t < map.size; t++) if (map.terrain[t] === LAND && !seen[t]) missing++;

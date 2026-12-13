@@ -38,6 +38,9 @@ export class Knowledge {
   readonly lastAlarm = new Map<number, number>();
   /** Losses we have heard about (by rider or watchtower), newest last. The AI uses these. */
   readonly recentLosses: { attacker: number; tile: number; tick: number }[] = [];
+  /** Rivals' troops as last seen (while some of their land was in our live sight), and when. Screen only. */
+  readonly intel = new Map<number, { troops: number; tick: number }>();
+  intelTick = -1;
 
   constructor(readonly playerId: number, readonly map: GameMap) {
     this.owner = new Uint16Array(map.size);

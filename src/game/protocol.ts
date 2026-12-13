@@ -3,7 +3,8 @@
  * Solo: the rules run in a Web Worker. Multiplayer later: the same messages go over a WebSocket.
  * The rules only ever send a player what that player is allowed to know.
  */
-export type BuildingType = 'city' | 'tower' | 'garrison' | 'stables' | 'workshop';
+import type { Difficulty } from './config';
+export type BuildingType = 'city' | 'tower' | 'garrison' | 'stables' | 'workshop' | 'port';
 export type PlayerKind = 'human' | 'country' | 'tribe';
 /** Troop types. Infantry, cavalry and siege march; archers guard posts; scouts look. */
 export type UnitType = 'infantry' | 'archers' | 'cavalry' | 'siege' | 'scouts';
@@ -12,18 +13,25 @@ export type ResearchId = 'medieval' | 'iron' | 'relays' | 'walls' | 'castles' | 
 
 export type Intent =
   | { type: 'spawn'; tile: number }
-  | { type: 'attack'; tile: number; ratio: number; unit?: UnitType }
+  /** expect: who the player believed owns the tile (0 = empty land); the march goes against them. */
+  | { type: 'attack'; tile: number; ratio: number; unit?: UnitType; expect?: number }
   | { type: 'build'; tile: number; building: BuildingType }
   | { type: 'scout'; tile: number }
   | { type: 'post'; tile: number; ratio: number }
   | { type: 'recall'; post: number }
+  /** Ship troops from one of our ports to the coast nearest tile; they land and march inland. */
+  | { type: 'sail'; tile: number; ratio: number; unit?: UnitType; expect?: number }
+  /** Pull a march back: it stops, and most of its remaining troops come home (RETREAT_KEEP). */
+  | { type: 'retreat'; attack: number }
   | { type: 'research'; item: ResearchId };
 
 export type ClientMessage =
-  | { type: 'start'; seed: number; speed?: number; /** Map id from src/map/index.ts (default 'europe'). */ map?: string }
+  | { type: 'start'; seed: number; speed?: number; /** Map id from src/map/index.ts (default 'europe'). */ map?: string; /** Computer countries' strength (default normal). */ difficulty?: Difficulty }
   | { type: 'intent'; intent: Intent }
   | { type: 'pause'; paused: boolean }
-  | { type: 'keepPlaying' };
+  | { type: 'keepPlaying' }
+  /** Solo only: how many rule steps run per clock tick (1 = normal, 2 = double speed). */
+  | { type: 'speed'; speed: number };
 
 export interface PlayerInfo {
   id: number;
@@ -96,6 +104,19 @@ export interface ScoutView {
   leaveTick: number; // when they head home (0 = still riding out)
 }
 
+/** A ship at sea: always our own; someone else's while it is inside our live sight. */
+export interface ShipView {
+  id: number;
+  owner: number;
+  /** Where it is now, in tiles (between tiles while sailing). */
+  x: number;
+  y: number;
+  troops: number;
+  unit: UnitType;
+  /** Our own ships only: the beach it will land on. */
+  landing?: number;
+}
+
 export interface PostView {
   id: number;
   tile: number;
@@ -144,6 +165,8 @@ export interface ViewMessage {
   };
   /** Other players' marches we can see live. */
   seen: SeenAttack[];
+  /** Ships at sea: all of ours, and others' inside our live sight. */
+  ships?: ShipView[];
   riders: RiderView[];
   /** Full list of buildings you know about, only sent when it changed. */
   buildings?: KnownBuilding[];
@@ -151,7 +174,11 @@ export interface ViewMessage {
   toast?: string;
   /** Sent when the list of players changed (tribes settle after you pick your start). */
   players?: PlayerInfo[];
-  result?: { winner: number; youWon: boolean; keepPlaying: boolean };
+  result?: { winner: number; youWon: boolean; keepPlaying: boolean; reason: 'share' | 'time' | 'fallen' };
+  /** Tick when the match clock runs out and the biggest realm wins (absent: no time limit). */
+  endTick?: number;
+  /** Rivals' troops as last seen live, with the tick they were seen (sent about once a second when known). */
+  intel?: { id: number; troops: number; tick: number }[];
 }
 
 export type ServerMessage = InitMessage | ViewMessage | { type: 'ready' };

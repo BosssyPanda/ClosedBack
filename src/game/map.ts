@@ -90,8 +90,13 @@ export class GameMap {
   readonly size: number;
   readonly terrain: Uint8Array;
   readonly playableTiles: number;
-  /** Extra neighbours across a short stretch of sea. */
+  /**
+   * Short stretches of sea between land pieces. Troops no longer walk across them (Cindy, 13 Dec
+   * 2026: crossing the sea needs a port and ships); they show which land a ship can reach.
+   */
   readonly crossingLinks = new Map<number, number[]>();
+  /** The map wraps east to west for ships (the World map: the Pacific joins at the edges). */
+  readonly wraps: boolean;
   readonly crossings: [number, number][];
   readonly places: MapPlace[];
   readonly towns: MapPlace[];
@@ -131,6 +136,7 @@ export class GameMap {
       this.crossingLinks.get(a)!.push(b);
       this.crossingLinks.get(b)!.push(a);
     }
+    this.wraps = data.crossings.some(([a, b]) => this.wrapsAround(a, b));
     this.places = data.places;
     this.towns = data.places.filter((p) => p.kind === 'town');
   }
@@ -148,6 +154,16 @@ export class GameMap {
   isLand(t: number): boolean {
     return this.terrain[t] === LAND;
   }
+  isSea(t: number): boolean {
+    return this.terrain[t] === SEA;
+  }
+  /** Land with sea next to it (where ports go and ships land). */
+  isCoast(t: number): boolean {
+    if (this.terrain[t] !== LAND) return false;
+    const w = this.width, x = t % w;
+    return (x > 0 && this.terrain[t - 1] === SEA) || (x < w - 1 && this.terrain[t + 1] === SEA)
+      || (t >= w && this.terrain[t - w] === SEA) || (t < this.size - w && this.terrain[t + w] === SEA);
+  }
   x(t: number): number {
     return t % this.width;
   }
@@ -164,7 +180,7 @@ export class GameMap {
     return Math.hypot(this.x(a) - this.x(b), this.y(a) - this.y(b));
   }
 
-  /** Calls fn for each playable neighbour of t (4 directions plus sea crossings). */
+  /** Calls fn for each playable neighbour of t over land (4 directions). Sea needs ships. */
   forNeighbors(t: number, fn: (n: number) => void): void {
     const x = t % this.width;
     const w = this.width;
@@ -172,8 +188,6 @@ export class GameMap {
     if (x < w - 1 && this.terrain[t + 1] === LAND) fn(t + 1);
     if (t >= w && this.terrain[t - w] === LAND) fn(t - w);
     if (t < this.size - w && this.terrain[t + w] === LAND) fn(t + w);
-    const links = this.crossingLinks.get(t);
-    if (links) for (const n of links) fn(n);
   }
 
   /** Calls fn for every playable tile within radius r of tile t. */

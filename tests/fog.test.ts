@@ -24,6 +24,15 @@ describe('fog of war', () => {
         // Drive our side with the same basic AI, through the normal rules. It acts before the tick,
         // like a player's click, so a tower it builds is part of the sight the tick sends.
         if (n % 20 === 5 && g.players[HUMAN].alive) thinkCountry(g, g.players[HUMAN], g.knowledge.get(HUMAN)!);
+        // Now and then a neighbour bites off land we cannot see, so riders have news to bring.
+        if (n >= 1800 && n % 600 === 0 && g.players[HUMAN].alive) {
+          let bite = -1, by = 0;
+          for (let t = 0; t < map.size && bite < 0; t++) {
+            if (g.owner[t] !== HUMAN || mirror.live[t]) continue;
+            map.forNeighbors(t, (x) => { const o = g.owner[x]; if (bite < 0 && o && o !== HUMAN && g.players[o].alive) { bite = t; by = o; } });
+          }
+          if (bite >= 0) g.startAttack(by, bite, 0.5, 'infantry', HUMAN);
+        }
         riders = [...g.riders];
         g.step();
       }
@@ -43,7 +52,8 @@ describe('fog of war', () => {
         // 2. Fresh news needs a reason: live sight, sight just lost, or our own march next to it.
         if (time === now) {
           const live = mirror.live[t] === 1 || prevLive[t] === 1;
-          const own = ownClaims.some((c) => map.dist(c, t) <= ATTACK_REVEAL);
+          // Our own march next to it, or troops that held back because our news there was old.
+          const own = ownClaims.some((c) => map.dist(c, t) <= ATTACK_REVEAL) || !!g.looked.get(HUMAN)?.has(t);
           expect(live || own, `tile ${t} learned at tick ${now} without sight`).toBe(true);
           if (live) byLive++; else byOwnMarch++;
         } else {
@@ -79,13 +89,17 @@ describe('fog of war', () => {
     for (const p of g.players.filter((x) => x && x.kind === 'country' && x.alive)) {
       const intents: Intent[] = [];
       const facade = {
-        map: g.map, rng: g.rng, tick: g.tick,
+        map: g.map, rng: g.rng, tick: g.tick, level: g.level,
+        inPeace: () => g.inPeace(),
         players: g.players.map((x) => (x ? { id: x.id, kind: x.kind, home: x.home } : x)),
         cap: (q: Player) => g.cap(q),
         costs: (q: Player) => g.costs(q),
         canUse: (q: Player, u: UnitType) => g.canUse(q, u),
         unitGold: (u: UnitType, n: number) => g.unitGold(u, n),
         attacksBy: (id: number) => g.attacksBy(id),
+        // Fair to know: enemy columns inside its own borders, and troops of neighbours it watches.
+        marchesOn: (id: number) => { expect(id).toBe(p.id); return g.marchesOn(id); },
+        troopsOf: (id: number) => { expect(k.live.some((v, t) => v && g.owner[t] === id)).toBe(true); return g.troopsOf(id); },
         scoutsOf: (id: number) => g.scoutsOf(id),
         handle: (_id: number, intent: Intent) => intents.push(intent),
         startAttack: (_id: number, tile: number, ratio: number, unit: UnitType) => intents.push({ type: 'attack', tile, ratio, unit }),

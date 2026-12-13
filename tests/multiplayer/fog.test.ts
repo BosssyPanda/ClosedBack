@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { SPAWN_RADIUS } from '../../src/game/config';
+import { ATTACK_REVEAL, SPAWN_RADIUS } from '../../src/game/config';
 import { Lobby } from '../../server/lobby';
 import { Bot, Referee, Screen, checkText, makeMatch, pickStarts } from './harness';
 import { map } from '../helpers';
@@ -127,7 +127,11 @@ describe('multiplayer fog of war', () => {
     for (let t = 0; t < map.size; t++) {
       if (g.owner[t] !== b || map.dist(t, bCapital) <= SPAWN_RADIUS + 1) continue;
       bLand++;
-      if (ka.owner[t] === b && ka.time[t] === g.tick && !ka.live[t]) bLandFreshForA++;
+      if (ka.owner[t] !== b || ka.time[t] !== g.tick || ka.live[t]) continue;
+      // Her own marches show the land right next to the tiles they take; that is allowed.
+      let nearAna = false;
+      map.forRadius(t, ATTACK_REVEAL, (n) => { if (g.owner[n] === a) nearAna = true; });
+      if (!nearAna) bLandFreshForA++;
     }
     expect(bLand).toBeGreaterThan(50);
     expect(bLandFreshForA).toBe(0);
