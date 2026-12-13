@@ -4,7 +4,7 @@
  * The rules only ever send a player what that player is allowed to know.
  */
 import type { Difficulty } from './config';
-export type BuildingType = 'city' | 'tower' | 'garrison' | 'stables' | 'workshop';
+export type BuildingType = 'city' | 'tower' | 'garrison' | 'stables' | 'workshop' | 'port';
 export type PlayerKind = 'human' | 'country' | 'tribe';
 /** Troop types. Infantry, cavalry and siege march; archers guard posts; scouts look. */
 export type UnitType = 'infantry' | 'archers' | 'cavalry' | 'siege' | 'scouts';
@@ -19,6 +19,8 @@ export type Intent =
   | { type: 'scout'; tile: number }
   | { type: 'post'; tile: number; ratio: number }
   | { type: 'recall'; post: number }
+  /** Ship troops from one of our ports to the coast nearest tile; they land and march inland. */
+  | { type: 'sail'; tile: number; ratio: number; unit?: UnitType; expect?: number }
   /** Pull a march back: it stops, and most of its remaining troops come home (RETREAT_KEEP). */
   | { type: 'retreat'; attack: number }
   | { type: 'research'; item: ResearchId };
@@ -100,6 +102,19 @@ export interface ScoutView {
   leaveTick: number; // when they head home (0 = still riding out)
 }
 
+/** A ship at sea: always our own; someone else's while it is inside our live sight. */
+export interface ShipView {
+  id: number;
+  owner: number;
+  /** Where it is now, in tiles (between tiles while sailing). */
+  x: number;
+  y: number;
+  troops: number;
+  unit: UnitType;
+  /** Our own ships only: the beach it will land on. */
+  landing?: number;
+}
+
 export interface PostView {
   id: number;
   tile: number;
@@ -148,6 +163,8 @@ export interface ViewMessage {
   };
   /** Other players' marches we can see live. */
   seen: SeenAttack[];
+  /** Ships at sea: all of ours, and others' inside our live sight. */
+  ships?: ShipView[];
   riders: RiderView[];
   /** Full list of buildings you know about, only sent when it changed. */
   buildings?: KnownBuilding[];

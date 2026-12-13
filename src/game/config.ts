@@ -83,6 +83,7 @@ export function buildingCost(type: BuildingType, owned: number): number {
     case 'garrison': return Math.min(4000, 600 + 500 * owned);
     case 'stables': return 1500;
     case 'workshop': return 2500;
+    case 'port': return Math.min(5000, 1500 + 1000 * owned);
   }
 }
 /** Stables and workshops: one is enough (if it is captured, build another). */
@@ -128,6 +129,19 @@ export const RUSH_MIN = 0.67;
 export const RUSH_MAX = 2.5;
 /** Share of a march's remaining troops that come home when it is pulled back. */
 export const RETREAT_KEEP = 0.8;
+
+/**
+ * Ships (Cindy, 13 Dec 2026: crossing the sea needs a port, and ships sail anywhere from it, as in
+ * OpenFront). A ship carries troops from a port to the coast nearest the spot clicked, then they
+ * march inland. Landing is costly, as in Hearts of Iron (landing troops fight at a disadvantage).
+ */
+export const MAX_SHIPS = 3; // ships at sea at once, per realm (OpenFront: 3)
+export const SHIP_SPEED = 3; // sea tiles per second
+export const SHIP_MIN_TROOPS = 50;
+/** A ship lands on the coast nearest the spot clicked, at most this many tiles from it. */
+export const LANDING_RADIUS = 12;
+/** Taking the beach costs this many times what a tile normally costs. */
+export const LANDING_LOSS = 2;
 /**
  * Spearhead marches: how hard an attack pulls toward the spot you clicked (per tile of distance).
  * Kept low against COMPACT_*, so a march advances as a broad wedge, not a thin snaking strip

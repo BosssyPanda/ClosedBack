@@ -61,7 +61,7 @@ export function viewFor(g: Game, id: number): ViewMessage {
     g.riders.filter((r) => r.owner === id),
     g.attacksBy(id),
     { tick: g.tick, phase: g.phase, paused: g.paused, result: g.result, you: id, endTick: g.endTick },
-    { scouts: g.scoutsOf(id), posts: g.postsOf(id), postRadius: g.postRadius(g.players[id]), seen: g.seenBy(k) },
+    { scouts: g.scoutsOf(id), posts: g.postsOf(id), postRadius: g.postRadius(g.players[id]), seen: g.seenBy(k), ships: g.shipsSeenBy(k) },
   );
   if (refreshIntel(g, k, id)) msg.intel = [...k.intel].map(([pid, v]) => ({ id: pid, troops: v.troops, tick: v.tick }));
   return msg;

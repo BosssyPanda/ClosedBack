@@ -1,7 +1,8 @@
 import type { Attack, Game, Player } from './game';
 import type { Knowledge } from './knowledge';
 import type { BuildingType, ResearchId, UnitType } from './protocol';
-import { BUILDING_GAP, RESEARCH, SCOUT_GOLD, TICKS_PER_SECOND } from './config';
+import { BUILDING_GAP, MAX_SHIPS, RESEARCH, SCOUT_GOLD, TICKS_PER_SECOND } from './config';
+import { landmassOf, nearestBeach, seaSizeAt } from './ships';
 import type { General } from './generals';
 
 /**
@@ -22,13 +23,16 @@ interface Memory {
   noWildUntil: number;
   /** The country we fought last: keep the pressure on it until it falls. */
   lastTarget: number;
+  /** When we last sent a ship, and last looked for a spot for a port. */
+  lastSail: number;
+  lastPortTry: number;
 }
 const MEMORY = new WeakMap<Game, Map<number, Memory>>();
 function memoryOf(g: Game, id: number): Memory {
   let all = MEMORY.get(g);
   if (!all) { all = new Map(); MEMORY.set(g, all); }
   let m = all.get(id);
-  if (!m) { m = { anvil: null, lastScout: -1e9, marches: new Map(), lastCounter: -1e9, noWildUntil: 0, lastTarget: 0 }; all.set(id, m); }
+  if (!m) { m = { anvil: null, lastScout: -1e9, marches: new Map(), lastCounter: -1e9, noWildUntil: 0, lastTarget: 0, lastSail: -1e9, lastPortTry: -1e9 }; all.set(id, m); }
   return m;
 }
 
@@ -109,6 +113,7 @@ export function thinkCountry(g: Game, p: Player, k: Knowledge): void {
   build(g, p, k, s, gen);
   scout(g, p, k, s, gen, mem);
   fight(g, p, k, s, gen, mem);
+  seafare(g, p, k, s, gen, mem);
 }
 
 // ------------------------------------------------------------------ research
@@ -255,17 +260,23 @@ function pickUnit(g: Game, p: Player, k: Knowledge, _gen: General, target: numbe
   return 'infantry';
 }
 
+/**
+ * Easier levels: a computer country never joins a pile-on. At most `warsOnPerson` countries march
+ * on one person at a time, unless that person is marching on us.
+ */
+function mayFight(g: Game, p: Player, target: number): boolean {
+  if (!target || p.kind !== 'country' || g.players[target]?.kind !== 'human') return true;
+  if (g.inPeace()) return false;
+  const busy = new Set(g.marchesOn(target).filter((a) => a.attacker !== p.id && g.players[a.attacker].kind === 'country').map((a) => a.attacker));
+  const provoked = g.marchesOn(p.id).some((a) => a.attacker === target);
+  return provoked || busy.size < g.level.warsOnPerson;
+}
+
 /** Orders a march; true if it set off (or joined a march), false if the troops held back. */
 function attack(g: Game, p: Player, k: Knowledge, gen: General, tile: number, send: number, unit?: UnitType): boolean {
   const target = k.owner[tile];
   const before = p.troops;
-  // Easier levels: a computer country never joins a pile-on. At most `warsOnPerson` countries march
-  // on one person at a time, unless that person is marching on us.
-  if (target && p.kind === 'country' && g.players[target]?.kind === 'human') {
-    const busy = new Set(g.marchesOn(target).filter((a) => a.attacker !== p.id && g.players[a.attacker].kind === 'country').map((a) => a.attacker));
-    const provoked = g.marchesOn(p.id).some((a) => a.attacker === target);
-    if (!provoked && busy.size >= g.level.warsOnPerson) return false;
-  }
+  if (!mayFight(g, p, target)) return false;
   // Marches on each other meet in the field and the smaller one is destroyed. On Hard (and for a
   // person's seat run by the computer), a realm marched on sends enough to beat that march (it sees
   // it on its own land), or holds back and defends.
@@ -397,6 +408,63 @@ function strike(g: Game, p: Player, k: Knowledge, s: Survey, gen: General, mem: 
     default:
       return attack(g, p, k, gen, g.rng.pick(e.tiles), send);
   }
+}
+
+// ------------------------------------------------------------------ the sea
+
+/**
+ * Ports and ships. A country builds a port once nothing is left to take by land (an island such as
+ * Britain), or once it is big, to reach islands and other continents. Its ships sail to the nearest
+ * coast worth taking on land it does not hold: empty land and tribes first, then other realms.
+ */
+function seafare(g: Game, p: Player, k: Knowledge, s: Survey, gen: General, mem: Memory): void {
+  const map = g.map;
+  const minute = g.tick / TICKS_PER_SECOND / 60;
+  const boxed = s.wild.length === 0 && s.enemies.size === 0;
+  const big = p.tiles > 1200 && minute >= 8;
+  if (!boxed && !big) return;
+  const ports = g.portsOf(p.id);
+  if (!ports.length) {
+    if (g.tick - mem.lastPortTry < 20 * TICKS_PER_SECOND) return;
+    mem.lastPortTry = g.tick;
+    if (p.gold < g.costs(p).port + (boxed ? 0 : 1500)) return;
+    // A coast tile on open sea (not a lake), near the capital and clear of other buildings.
+    const spots: number[] = [];
+    const w = map.width;
+    for (let y = Math.max(0, p.y0); y <= Math.min(map.height - 1, p.y1); y++) {
+      for (let x = Math.max(0, p.x0); x <= Math.min(w - 1, p.x1); x++) {
+        const t = y * w + x;
+        if (k.owner[t] === p.id && map.isCoast(t) && seaSizeAt(map, t) >= 400) spots.push(t);
+      }
+    }
+    tryBuild(g, p, 'port', freeSpot(g, k, spots, p.capital));
+    return;
+  }
+  const ratio = p.troops / g.cap(p);
+  const atSea = g.shipsOf(p.id).length;
+  if (atSea >= (boxed ? 2 : 1) || atSea >= MAX_SHIPS) return;
+  if (g.tick - mem.lastSail < (boxed ? 12 : 40) * TICKS_PER_SECOND) return;
+  if (ratio < (boxed ? 0.4 : Math.max(0.45, gen.boldness - drive(g, p).bolder))) return;
+  mem.lastSail = g.tick;
+  // Pieces of land we already hold: our troops walk there, no need for a ship.
+  const mass = landmassOf(map);
+  const ours = new Set<number>();
+  for (const t of s.own) ours.add(mass[t]);
+  if (p.capital >= 0) ours.add(mass[p.capital]);
+  const easy = (t: number) => {
+    const o = k.owner[t];
+    return o !== p.id && !ours.has(mass[t]) && (o === 0 || g.players[o]?.kind === 'tribe');
+  };
+  const any = (t: number) => {
+    const o = k.owner[t];
+    return o !== p.id && !ours.has(mass[t]) && (o === 0 || (g.players[o]?.alive === true && mayFight(g, p, o)));
+  };
+  const route = nearestBeach(map, ports, easy, 150000) ?? nearestBeach(map, ports, any);
+  if (!route) return;
+  const target = k.owner[route.landing];
+  const send = target && g.players[target].kind !== 'tribe' ? Math.min(0.6, gen.send + 0.1) : 0.35;
+  g.sail(p.id, route.landing, send, 'infantry', target);
+  p.toast = undefined;
 }
 
 /** Tribes only look at the tiles right next to their own land. They grow, and rarely raid. */

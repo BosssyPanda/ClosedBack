@@ -39,6 +39,8 @@ export const ICONS: Record<string, string> = {
   scouts: svg('<path d="M12 4.8C5.8 4.8 1.6 12 1.6 12s4.2 7.2 10.4 7.2S22.4 12 22.4 12 18.2 4.8 12 4.8z"/>' + ink('M12 8.2a3.8 3.8 0 110 7.6 3.8 3.8 0 010-7.6z') + soft('M13.2 9.4a1.2 1.2 0 110 2.4 1.2 1.2 0 010-2.4z')),
   garrison: svg('<path d="M12 2l8.5 3.2v6.2c0 5.3-3.7 9.3-8.5 10.6-4.8-1.3-8.5-5.3-8.5-10.6V5.2z"/>' + ink('M12 2v20c4.8-1.3 8.5-5.3 8.5-10.6V5.2z') + soft('M10.9 7h2.2v10h-2.2zM7.5 10.9h9v2.2h-9z')),
   stables: svg('<path d="M4.5 3h4.6v9a2.9 2.9 0 005.8 0V3h4.6v9a7.5 7.5 0 01-15 0z"/>' + ink('M6.2 5h1.2v1.4H6.2zM16.6 5h1.2v1.4h-1.2zM6.4 9.5h1.2v1.4H6.4zM16.4 9.5h1.2v1.4h-1.2z')),
+  // an anchor: the port
+  port: svg('<path d="M11 2.5h2v4h-2z"/><circle cx="12" cy="4.6" r="2.3" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M11 7h2v12.6h-2zM7.5 9.2h9v1.9h-9z"/><path d="M3.6 12.6l2.6 1.1-.7.5A6.9 6.9 0 0011 18.9V21a8.9 8.9 0 01-7.3-6.1l-.9.5zM20.4 12.6l.8 2.3-.9-.5A8.9 8.9 0 0113 21v-2.1a6.9 6.9 0 005.5-4.7l-.7-.5z"/>'),
   // a mallet: the builders' workshop
   workshop: svg('<path d="M8.5 3h12v5.4h-12z"/>' + soft('M12.8 8.4h3.4V22h-3.4z') + ink('M6.4 4h2.1v3.4H6.4z')),
   // a scholar's flask
