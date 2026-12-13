@@ -218,6 +218,7 @@ function showMatch(): void {
   });
   goals.onDone = (text) => { showBanner(`Goal done: ${text}`, 2200); sound.play('goal'); };
   showMute(sound.muted);
+  landmassOf(map); // worked out now, so the first hover over the sea does not stutter
   lastEra = 0;
   sound.setEra(0);
   renderUnits();
