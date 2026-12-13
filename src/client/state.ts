@@ -47,7 +47,8 @@ export class ClientState {
   private setPlayers(list: PlayerInfo[]): void {
     let tribe = 0;
     for (const p of list) {
-      const color = p.kind === 'human' ? this.pal.human
+      // You are always drawn in your own colour; other players (multiplayer) keep theirs.
+      const color = p.kind === 'human' ? (p.id === this.you ? this.pal.human : p.color)
         : p.kind === 'country' ? this.pal.countries[p.name] ?? p.color
         : this.pal.tribes[tribe++ % this.pal.tribes.length];
       this.players.set(p.id, { ...p, color, rgb: hex(color) });

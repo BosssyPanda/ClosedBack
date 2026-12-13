@@ -349,9 +349,16 @@ describe('intents from the network', () => {
       { type: 'scout', tile: 1e12 },
       { type: 'post', tile: 100, ratio: Infinity },
       { type: 'recall', post: 999 },
+      // Names every object answers to must not reach the rules (on our own land, where building is allowed).
+      { type: 'build', tile: g.players[HUMAN].capital, building: 'toString' },
+      { type: 'build', tile: g.players[HUMAN].capital, building: '__proto__' },
+      { type: 'attack', tile: 100, ratio: 0.5, unit: 'constructor' },
+      { type: 'research', item: 'valueOf' },
     ];
     for (const intent of bad) expect(() => g.handle(HUMAN, intent as never)).not.toThrow();
     expect(() => run(g, 20)).not.toThrow();
+    expect(Number.isFinite(g.players[HUMAN].gold)).toBe(true);
+    expect(Number.isFinite(g.players[HUMAN].troops)).toBe(true);
     expect(g.attacksBy(HUMAN).length).toBe(0);
     expect(g.players[HUMAN].research).toBeNull();
   });

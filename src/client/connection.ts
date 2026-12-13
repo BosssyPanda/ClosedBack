@@ -5,11 +5,11 @@ import { withMapLoading } from '../map/session-maps';
 import { serve } from '../host';
 import { TICK_MS } from '../game/config';
 
-/** How the screen talks to the rules. Solo uses a Web Worker; multiplayer will use a WebSocket. */
+/** How the screen talks to the rules. Solo uses a Web Worker; multiplayer uses a WebSocket (net.ts). */
 export interface Connection {
   send(msg: ClientMessage): void;
   onMessage(fn: (msg: ServerMessage) => void): void;
-  mode: 'worker' | 'page';
+  mode: 'worker' | 'page' | 'server';
 }
 
 function tryWorker(): Promise<Connection | null> {

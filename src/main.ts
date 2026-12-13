@@ -5,6 +5,7 @@ import { DEFAULT_MAP, loadMap } from './map';
 import { reliefUrl } from './map/relief';
 import { mountMapPicker } from './client/mappicker';
 import { connectSolo, Connection } from './client/connection';
+import { initLobby } from './client/lobby';
 import { Renderer } from './client/renderer';
 import { ClientState, formatAge, formatNumber } from './client/state';
 import { ICONS } from './client/icons';
@@ -127,14 +128,26 @@ function spawnHint(): string {
 
 async function start(): Promise<void> {
   $<HTMLButtonElement>('go').disabled = true;
-  conn = await connectSolo();
-  conn.onMessage(onMessage);
+  const solo = await connectSolo();
+  await beginMatch(solo, mapId);
   // #fast in the address runs the clock faster, for testing.
-  conn.send({ type: 'start', seed: Math.floor(Math.random() * 1e9), speed: location.hash === '#fast' ? 5 : 1, map: mapId });
+  solo.send({ type: 'start', seed: Math.floor(Math.random() * 1e9), speed: location.hash === '#fast' ? 5 : 1, map: mapId });
+}
+
+/**
+ * Shows the match screen, fed by a connection: the solo worker or the multiplayer server (which names the map).
+ * Waits for the first map to finish loading, because a reload mid-match rejoins before boot is done.
+ */
+async function beginMatch(c: Connection, id: string): Promise<void> {
+  await booted;
+  if (id !== mapId) await prepareMap(id);
   $('start').hidden = true;
-  for (const id of ['topbar', 'cards', 'bottom', 'minibox', 'legend']) $(id).hidden = false;
+  for (const el of ['topbar', 'cards', 'bottom', 'minibox', 'legend']) $(el).hidden = false;
   renderUnits();
   showBanner(spawnHint(), 0, true);
+  // Last: a rejoin mid-match replays its queued messages right here, and they take the start hint away again.
+  conn = c;
+  conn.onMessage(onMessage);
 }
 
 function onMessage(msg: ServerMessage): void {
@@ -611,4 +624,5 @@ function esc(s: string): string {
   return s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 }
 
-boot();
+const booted = boot();
+initLobby((c, id) => { void beginMatch(c, id); });
