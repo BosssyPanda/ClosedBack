@@ -165,4 +165,5 @@ public domain).
 ### Balance check
 
 `BALANCE=1 BALANCE_MAP=world BALANCE_SEEDS=6 BALANCE_OUT=/tmp/world.txt npx vitest run tests/balance.test.ts`
-plays AI-only matches on one map and reports who won each one.
+plays AI-only matches on one map and reports who won each one. Add `BALANCE_JSON=path/to/map.json`
+to test a map file other than the built one (handy for comparing two versions of a map).
