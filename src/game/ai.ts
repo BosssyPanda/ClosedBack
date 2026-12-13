@@ -18,13 +18,17 @@ interface Memory {
   /** Caesar: our marches still running last turn, and where their heads were. */
   marches: Map<number, { tip: number; taken: number; target: number }>;
   lastCounter: number;
+  /** Our news showed empty land that turned out to be taken: do not try to settle again until then. */
+  noWildUntil: number;
+  /** The country we fought last: keep the pressure on it until it falls. */
+  lastTarget: number;
 }
 const MEMORY = new WeakMap<Game, Map<number, Memory>>();
 function memoryOf(g: Game, id: number): Memory {
   let all = MEMORY.get(g);
   if (!all) { all = new Map(); MEMORY.set(g, all); }
   let m = all.get(id);
-  if (!m) { m = { anvil: null, lastScout: -1e9, marches: new Map(), lastCounter: -1e9 }; all.set(id, m); }
+  if (!m) { m = { anvil: null, lastScout: -1e9, marches: new Map(), lastCounter: -1e9, noWildUntil: 0, lastTarget: 0 }; all.set(id, m); }
   return m;
 }
 
@@ -247,11 +251,15 @@ function pickUnit(g: Game, p: Player, k: Knowledge, _gen: General, target: numbe
   return 'infantry';
 }
 
-function attack(g: Game, p: Player, k: Knowledge, gen: General, tile: number, send: number, unit?: UnitType): void {
+/** Orders a march; true if it set off (or joined a march), false if the troops held back. */
+function attack(g: Game, p: Player, k: Knowledge, gen: General, tile: number, send: number, unit?: UnitType): boolean {
   const target = k.owner[tile];
+  const before = p.troops;
   const u = unit && g.canUse(p, unit) && p.gold >= g.unitGold(unit, p.troops * send) ? unit : pickUnit(g, p, k, gen, target, tile, p.troops * send);
   // The order names the owner we believe holds the land, from our own news.
   g.startAttack(p.id, tile, send, u, target);
+  p.toast = undefined;
+  return p.troops < before;
 }
 
 /** The enemy border tile farthest from the watchtowers and garrisons we know they have. */
@@ -283,8 +291,7 @@ function fight(g: Game, p: Player, k: Knowledge, s: Survey, gen: General, mem: M
     if (e && e.tiles.length) {
       let best = e.tiles[0], bestD = -1;
       for (const t of e.tiles) { const d = g.map.dist(t, plan.pin); if (d > bestD) { bestD = d; best = t; } }
-      attack(g, p, k, gen, best, Math.min(0.6, send * 0.55), 'cavalry');
-      return;
+      if (attack(g, p, k, gen, best, Math.min(0.6, send * 0.55), 'cavalry')) return;
     }
   }
 
@@ -297,60 +304,63 @@ function fight(g: Game, p: Player, k: Knowledge, s: Survey, gen: General, mem: M
     let best = e.tiles[0], bestD = Infinity;
     for (const t of e.tiles) { const d = g.map.dist(t, l.tile); if (d < bestD) { bestD = d; best = t; } }
     mem.lastCounter = g.tick;
-    attack(g, p, k, gen, best, 0.55, 'cavalry');
-    return;
+    if (attack(g, p, k, gen, best, 0.55, 'cavalry')) return;
   }
 
   if (running.length >= maxRunning) return;
 
-  // Grow into empty land.
-  if (s.wild.length && ratio > 0.35 && !running.some((a) => a.target === 0)) {
-    attack(g, p, k, gen, g.rng.pick(s.wild), 0.35);
-    return;
+  // Grow into empty land (unless our news of empty land just proved old).
+  if (s.wild.length && ratio > 0.35 && !running.some((a) => a.target === 0) && g.tick >= mem.noWildUntil) {
+    if (attack(g, p, k, gen, g.rng.pick(s.wild), 0.35)) return;
+    mem.noWildUntil = g.tick + 30 * TICKS_PER_SECOND;
   }
   // Standard revenge.
   if (ratio > 0.5 && recent.length) {
     const l = recent[recent.length - 1];
-    attack(g, p, k, gen, s.enemies.get(l.attacker)!.tiles[0], 0.45);
-    return;
+    if (attack(g, p, k, gen, s.enemies.get(l.attacker)!.tiles[0], 0.45)) return;
   }
-  // Tribes are easy land; countries need more troops, as bold as the general is.
-  let pick = -1, score = -Infinity;
+  // Tribes are easy land; countries need more troops, as bold as the general is. Keep fighting the
+  // country we fought last until it falls, so wars end instead of dragging on everywhere.
+  const options: { id: number; score: number }[] = [];
   for (const [id, e] of s.enemies) {
     if (running.some((a) => a.target === id)) continue;
     const tribe = g.players[id].kind === 'tribe';
     if (!tribe && ratio < boldness) continue;
     if (tribe && ratio < 0.45) continue;
-    const sc = (tribe ? 1000 : 0) + e.count;
-    if (sc > score) { score = sc; pick = id; }
+    options.push({ id, score: (tribe ? 1000 : 0) + (id === mem.lastTarget ? 600 : 0) + e.count });
   }
-  if (pick < 0) return;
+  options.sort((a, b) => b.score - a.score);
+  for (const { id: pick } of options.slice(0, 3)) {
+    if (strike(g, p, k, s, gen, mem, running, pick, send)) {
+      if (g.players[pick].kind !== 'tribe') mem.lastTarget = pick;
+      return;
+    }
+  }
+}
+
+/** One attack on a chosen neighbour, in the general's style. True if the troops set off. */
+function strike(g: Game, p: Player, k: Knowledge, s: Survey, gen: General, mem: Memory, running: Attack[], pick: number, send: number): boolean {
   const e = s.enemies.get(pick)!;
   const tribe = g.players[pick].kind === 'tribe';
-  if (!p.general || tribe) {
-    attack(g, p, k, gen, g.rng.pick(e.tiles), tribe ? 0.35 : send);
-    return;
-  }
+  if (!p.general || tribe) return attack(g, p, k, gen, g.rng.pick(e.tiles), tribe ? 0.35 : send);
   switch (gen.signature) {
     case 'hammer-anvil': {
       // Pin with infantry, then strike the far side with cavalry a few seconds later.
       const pin = g.rng.pick(e.tiles);
-      attack(g, p, k, gen, pin, send * 0.3, 'infantry');
+      if (!attack(g, p, k, gen, pin, send * 0.3, 'infantry')) return false;
       mem.anvil = { enemy: pick, tick: g.tick + 60, pin };
-      return;
+      return true;
     }
     case 'deception':
-      attack(g, p, k, gen, blindSpot(g, k, pick, e.tiles), send);
-      return;
+      return attack(g, p, k, gen, blindSpot(g, k, pick, e.tiles), send);
     case 'raids': {
       // Lightning raids: small, fast, and on more than one front.
       const others = [...s.enemies.keys()].filter((id) => !running.some((a) => a.target === id));
       const id = others.length > 1 ? g.rng.pick(others) : pick;
-      attack(g, p, k, gen, g.rng.pick(s.enemies.get(id)!.tiles), send, 'cavalry');
-      return;
+      return attack(g, p, k, gen, g.rng.pick(s.enemies.get(id)!.tiles), send, 'cavalry');
     }
     default:
-      attack(g, p, k, gen, g.rng.pick(e.tiles), send);
+      return attack(g, p, k, gen, g.rng.pick(e.tiles), send);
   }
 }
 

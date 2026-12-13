@@ -3,7 +3,7 @@ import {
   CROSSBOW_DEFENCE, ENEMY_SPEED, FAST_SCOUT_SIGHT, FAST_SCOUT_SPEED, GARRISON_DEFENCE, GARRISON_RADIUS, IRON_LOSS,
   LONGBOW_BONUS, MAX_POSTS, MAX_SCOUTS, MAX_TILES_PER_TICK, MEDIEVAL_CAP, MEDIEVAL_CAVALRY_SPEED, MEDIEVAL_GOLD,
   MEDIEVAL_INFANTRY_LOSS, MEDIEVAL_SIEGE_FORT, MIN_POST_TROOPS, MIN_SPAWN_GAP, NEWS_CELL, NOTICE_TICKS, ONE_ONLY,
-  PIGEON_RANGE, POST_DEFENCE, POST_RADIUS, RELAY_SPEED, RESEARCH, RIDER_COOLDOWN_TICKS, RIDER_SIGHT, RIDER_SPEED,
+  PIGEON_RANGE, POST_DEFENCE, POST_RADIUS, RELAY_SPEED, RESEARCH, RETREAT_KEEP, RIDER_COOLDOWN_TICKS, RIDER_SIGHT, RIDER_SPEED,
   HELD_LAND_SPEED, ROUGH_LOSS, SCOUT_GOLD, SCOUT_LINGER_TICKS, SCOUT_SIGHT, SCOUT_SIGHT_EVERY, SCOUT_SPEED, SCOUT_TROOPS, SIGNAL_RANGE,
   PEACE_SECONDS, SIGNAL_TOWER_SIGHT, SPAWN_RADIUS, SPEARHEAD_PULL, START_GOLD, START_TROOPS, TICKS_PER_SECOND,
   TOWER_ALARM_COOLDOWN_TICKS, TOWER_SIGHT, TRIBE_DEFENCE, TRIBE_SPAWN_RADIUS, TRIBE_START_TROOPS, UNITS, WALLS_BONUS,
@@ -31,6 +31,8 @@ export interface Player {
   spawned: boolean;
   /** Tick the capital last moved (one "capital has fallen" report per tick at most). */
   capitalMovedTick?: number;
+  /** Spots where an order found our news was old; the troops look there on the next tick. */
+  looks?: number[];
   troops: number;
   gold: number;
   tiles: number;
@@ -274,6 +276,7 @@ export class Game {
       case 'scout': return this.sendScouts(playerId, intent.tile);
       case 'post': return this.postArchers(playerId, intent.tile, intent.ratio);
       case 'recall': return this.recallPost(playerId, intent.post);
+      case 'retreat': return this.retreat(playerId, intent.attack);
       case 'research': return this.startResearch(playerId, intent.item);
     }
   }
@@ -383,12 +386,44 @@ export class Game {
     };
     this.fillFront(a, p);
     if (a.heap.size === 0) {
-      p.toast = 'Our troops could not reach that land from our borders.';
+      // Our news was old: the troops go to what we believe is our border there, see who holds
+      // the land, and come back.
+      if (expect !== undefined) (p.looks ??= []).push(tile);
+      p.toast = expect !== undefined && this.owner[tile] !== expect
+        ? 'Our troops found that land in other hands and held back. Look again.'
+        : 'Our troops could not reach that land from our borders.';
       return;
     }
     p.troops -= troops;
     p.gold -= gold;
     this.attacks.push(a);
+  }
+
+  /** Tiles each player learned this tick from troops that held back (for tests and the referee). */
+  readonly looked = new Map<number, Set<number>>();
+
+  /**
+   * Orders that found old news: the troops look near the spot, at land the player has a reason to
+   * see there (land they believe is theirs, and land touching what really is theirs).
+   */
+  private lookAround(): void {
+    this.looked.clear();
+    for (const p of this.players) {
+      if (!p?.looks) continue;
+      const k = this.knowledge.get(p.id);
+      const seen = new Set<number>();
+      for (const tile of p.looks) {
+        if (!k || !p.alive) break;
+        this.map.forRadius(tile, 4, (t) => {
+          if (this.owner[t] === p.id) return;
+          let see = k.owner[t] === p.id;
+          if (!see) this.map.forNeighbors(t, (n) => { if (this.owner[n] === p.id) see = true; });
+          if (see) { k.set(t, this.owner[t], this.tick); seen.add(t); }
+        });
+      }
+      p.looks = undefined;
+      if (seen.size) this.looked.set(p.id, seen);
+    }
   }
 
   /** (Re)builds a march's front: every tile of its target touching our land, ranked toward its focus. */
@@ -516,6 +551,20 @@ export class Game {
     if (!p || !ps) return;
     p.troops += ps.troops;
     this.removePost(ps);
+  }
+
+  /** The player pulls a march back. Troops still marching come home, less what is lost on the way. */
+  private retreat(playerId: number, attackId: number): void {
+    const p = this.players[playerId];
+    const a = this.attacks.find((x) => x.id === attackId && x.attacker === playerId);
+    if (!p?.alive || !a) return;
+    const home = Math.floor(Math.max(0, a.troops) * RETREAT_KEEP);
+    p.troops += home;
+    this.removeAttack(a);
+    if (p.kind === 'human') {
+      const where = a.target ? this.displayName(a.target, p.id) : 'empty land';
+      this.report(p.id, 'self', `Our march into ${where} near ${this.map.nearestTown(a.focus)} turned back. ${home} troops came home.`, a.focus, 0);
+    }
   }
 
   private removePost(ps: Post): void {
@@ -673,6 +722,7 @@ export class Game {
     this.moveScouts();
     this.runAttacks();
     this.flushChanges();
+    this.lookAround();
     this.news();
     for (const p of this.players) {
       if (!p || !p.alive) continue;
@@ -846,22 +896,50 @@ export class Game {
       if (d > farD) { farD = d; far = t; }
     }
     if (best < 0 && far >= 0 && farD >= 3) best = far;
-    if (best < 0) {
-      const w = this.map.width;
-      let fd = -1;
-      for (let y = p.y0; y <= p.y1; y++) for (let x = p.x0; x <= p.x1; x++) {
-        const t = y * w + x;
-        if (this.owner[t] !== p.id) continue;
-        const d = this.map.dist(t, lost);
-        if (d > fd) { fd = d; best = t; }
-      }
-    }
+    if (best < 0) best = this.heartOf(p, lost);
     p.capital = best;
     p.sightDirty = true;
     if (best >= 0 && p.capitalMovedTick !== this.tick) {
       this.report(p.id, 'alarm', `Our capital has fallen! The court flees to ${this.map.nearestTown(best)}.`, lost, 0);
     }
     p.capitalMovedTick = this.tick;
+  }
+
+  /**
+   * The tile deepest inside a player's land (farthest from any border), so a new capital sits in the
+   * heart of the biggest piece, not on a far outpost. Ties go to the tile farthest from `away`.
+   */
+  private heartOf(p: Player, away: number): number {
+    const m = this.map, w = m.width;
+    const x0 = Math.max(0, p.x0), x1 = Math.min(w - 1, p.x1), y0 = Math.max(0, p.y0), y1 = Math.min(m.height - 1, p.y1);
+    const bw = x1 - x0 + 1, bh = y1 - y0 + 1;
+    if (bw <= 0 || bh <= 0) return -1;
+    const depth = new Int32Array(bw * bh);
+    const queue: number[] = [];
+    for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+      const t = y * w + x;
+      if (this.owner[t] !== p.id) continue;
+      let edge = false;
+      m.forNeighbors(t, (n) => { if (this.owner[n] !== p.id) edge = true; });
+      if (x === 0 || y === 0 || x === w - 1 || y === m.height - 1) edge = true;
+      if (edge) { depth[(y - y0) * bw + (x - x0)] = 1; queue.push(t); }
+    }
+    let best = -1, bestDepth = 0, bestAway = -1;
+    for (let i = 0; i < queue.length; i++) {
+      const t = queue[i];
+      const d = depth[(m.y(t) - y0) * bw + (m.x(t) - x0)];
+      const da = away >= 0 ? m.dist(t, away) : 0;
+      if (d > bestDepth || (d === bestDepth && da > bestAway)) { best = t; bestDepth = d; bestAway = da; }
+      m.forNeighbors(t, (n) => {
+        const nx = m.x(n), ny = m.y(n);
+        if (nx < x0 || nx > x1 || ny < y0 || ny > y1 || this.owner[n] !== p.id) return;
+        const j = (ny - y0) * bw + (nx - x0);
+        if (depth[j]) return;
+        depth[j] = d + 1;
+        queue.push(n);
+      });
+    }
+    return best;
   }
 
   // ---------------------------------------------------------------- knowledge and news

@@ -6,12 +6,12 @@ export const TICK_MS = 1000 / TICKS_PER_SECOND;
 
 export const WIN_SHARE = 0.8;
 /**
- * Match length per map (Cindy, 13 Dec 2026: World matches last 20 to 30 minutes, then the realm
- * with the most land wins; 80% still wins early, and play can go on afterwards).
+ * Match clock per map. Cindy, 13 Dec 2026 (09:37): no clock on any map; a match ends only when a
+ * realm holds 80% (play can go on after). The clock stays available for tests and later modes.
  */
-export const MATCH_MINUTES: Record<string, number> = { world: 25 };
-/** Clock for maps not listed above (0 = no clock). Asked Cindy by card 13 Dec; 25 is the recommended pick. */
-export const DEFAULT_MATCH_MINUTES = 25;
+export const MATCH_MINUTES: Record<string, number> = {};
+/** Clock for maps not listed above (0 = no clock). */
+export const DEFAULT_MATCH_MINUTES = 0;
 /** Minutes before the end when everyone gets a warning. */
 export const TIME_WARNINGS = [5, 1];
 
@@ -84,6 +84,8 @@ export const TRIBE_DEFENCE = 0.45; // tribes are easier to attack
 export const WILD_SPEED = 0.6;
 export const ENEMY_SPEED = 0.25;
 export const MAX_TILES_PER_TICK = 60;
+/** Share of a march's remaining troops that come home when it is pulled back. */
+export const RETREAT_KEEP = 0.8;
 /** Spearhead marches: how hard an attack pulls toward the spot you clicked (per tile of distance). */
 export const SPEARHEAD_PULL = 0.45;
 

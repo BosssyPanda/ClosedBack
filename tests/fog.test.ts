@@ -43,7 +43,8 @@ describe('fog of war', () => {
         // 2. Fresh news needs a reason: live sight, sight just lost, or our own march next to it.
         if (time === now) {
           const live = mirror.live[t] === 1 || prevLive[t] === 1;
-          const own = ownClaims.some((c) => map.dist(c, t) <= ATTACK_REVEAL);
+          // Our own march next to it, or troops that held back because our news there was old.
+          const own = ownClaims.some((c) => map.dist(c, t) <= ATTACK_REVEAL) || !!g.looked.get(HUMAN)?.has(t);
           expect(live || own, `tile ${t} learned at tick ${now} without sight`).toBe(true);
           if (live) byLive++; else byOwnMarch++;
         } else {
