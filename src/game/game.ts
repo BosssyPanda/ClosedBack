@@ -101,6 +101,8 @@ export interface Ship {
   focus: number;
   /** Who the sender believed holds the beach (0 = empty land). */
   target: number;
+  /** The sender named who holds the land (they had news of it); false = sent into the unknown. */
+  named: boolean;
 }
 
 /** Archers guarding a spot on our own land. */
@@ -385,7 +387,11 @@ export class Game {
       return;
     }
     if (!this.map.isLand(tile)) { p.toast = 'Troops can only march on land.'; return; }
-    const target = expect !== undefined && expect !== attackerId && (expect === 0 || this.players[expect]) ? expect : this.owner[tile];
+    let target = expect !== undefined && expect !== attackerId && (expect === 0 || this.players[expect]) ? expect : this.owner[tile];
+    // Empty land and tribes are fair game: troops who find one there instead take it on. Only a
+    // realm the player did not know about stops them (that could start a war nobody chose).
+    const truth = this.owner[tile];
+    if (target !== truth && truth !== attackerId && (truth === 0 || this.players[truth].kind === 'tribe')) target = truth;
     if (target === attackerId) { p.toast = 'Our troops could not find an enemy there.'; return; }
     const tp = target ? this.players[target] : null;
     if (tp && !tp.alive) {
@@ -1091,14 +1097,16 @@ export class Game {
     if (troops < SHIP_MIN_TROOPS) { p.toast = `A ship needs at least ${SHIP_MIN_TROOPS} troops.`; return false; }
     const gold = this.unitGold(unit, troops);
     if (p.gold < gold) { p.toast = `Not enough gold: ${this.unitName(p, unit).toLowerCase()} cost ${Math.ceil(gold)} gold for ${troops} troops.`; return false; }
-    const route = seaRoute(this.map, ports, tile, LANDING_RADIUS, (t) => believed(t) === target);
+    // Into the unknown (a person clicking land never seen): any coast that is not ours will do.
+    const named = expect !== undefined;
+    const route = seaRoute(this.map, ports, tile, LANDING_RADIUS, (t) => (named ? believed(t) === target : believed(t) !== attackerId));
     if (!route) {
       p.toast = target ? `Our ships cannot reach a coast of ${this.displayName(target, attackerId)} near there.` : 'Our ships cannot reach a coast near there.';
       return false;
     }
     p.troops -= troops;
     p.gold -= gold;
-    this.ships.push({ id: this.unitSeq++, owner: attackerId, troops, unit, path: route.path, pos: 0, landing: route.landing, focus: tile, target });
+    this.ships.push({ id: this.unitSeq++, owner: attackerId, troops, unit, path: route.path, pos: 0, landing: route.landing, focus: tile, target, named });
     return true;
   }
 
@@ -1116,9 +1124,11 @@ export class Game {
   }
 
   /**
-   * A ship reaches its beach. The troops see who holds it: land of a realm they were not sent
-   * against turns them home (orders go against who the sender believed holds the land). Otherwise
-   * they storm the beach, which costs LANDING_LOSS times a normal tile, and march inland.
+   * A ship reaches its beach. The troops see who holds it. No surprise wars: a person's ship sent
+   * against someone they named turns home from another realm's beach, and a computer country's ship
+   * never lands on a person it was not sent against. Otherwise the troops storm the beach, which
+   * costs LANDING_LOSS times a normal tile, and march inland. A ship sent into the unknown lands
+   * on whoever is there.
    */
   private land(s: Ship): void {
     this.removeShip(s);
@@ -1134,7 +1144,10 @@ export class Game {
     const comeHome = (text: string) => { p.troops += s.troops; say(text); };
     if (now === p.id) return comeHome(`Our ship reached our own coast near ${town}. ${Math.round(s.troops)} troops rejoined the army.`);
     const def = now ? this.players[now] : null;
-    if (def && now !== s.target && def.kind !== 'tribe') {
+    const person = p.kind === 'human' && !p.aiControl;
+    if (def && now !== s.target && def.kind !== 'tribe' && (person ? s.named : def.kind === 'human')) {
+      // The sailors saw that stretch of coast on their way home.
+      if (k) this.map.forRadius(beach, 8, (t) => { if (!k.live[t]) { k.set(t, this.owner[t], this.tick); k.setBuilding(t, this.buildings.get(t)); } });
       return comeHome(`Our ship found the coast near ${town} held by ${this.displayName(now, p.id)} and sailed home.`);
     }
     if (def && p.kind !== 'human' && def.kind === 'human' && this.inPeace()) return comeHome('');

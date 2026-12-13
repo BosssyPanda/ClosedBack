@@ -46,7 +46,8 @@ function play(g: Game, me: Player): void {
         const o = k.owner[n];
         if (o === me.id || !map.isLand(n)) return;
         if (o === 0) wild.push(n);
-        else { let e = enemies.get(o); if (!e) { e = []; enemies.set(o, e); } e.push(n); }
+        else if (g.players[o].alive) { let e = enemies.get(o); if (!e) { e = []; enemies.set(o, e); } e.push(n); }
+        else wild.push(n); // a fallen realm's old land (the leaderboard shows who has fallen)
       });
     }
   }
@@ -75,7 +76,8 @@ function play(g: Game, me: Player): void {
         const o = k.owner[t];
         return o !== me.id && !ours.has(mass[t]) && (o === 0 || g.players[o].alive);
       });
-      if (route) { g.handle(me.id, { type: 'attack', tile: route.landing, ratio: PROFILE.ratio * 1.5, expect: k.owner[route.landing] }); return; }
+      // Like the screen: land never seen is an order into the unknown (no expected owner).
+      if (route) { g.handle(me.id, { type: 'attack', tile: route.landing, ratio: PROFILE.ratio * 1.5, ...(k.time[route.landing] >= 0 ? { expect: k.owner[route.landing] } : {}) }); return; }
     }
   }
   // One click on the map: empty land first, then tribes, then the weakest country it can see.
@@ -89,7 +91,7 @@ function play(g: Game, me: Player): void {
     });
     if (ids.length) { const e = enemies.get(ids[0])!; tile = e[(g.tick * 31) % e.length]; }
   }
-  if (tile >= 0) g.handle(me.id, { type: 'attack', tile, ratio: PROFILE.ratio, expect: k.owner[tile] });
+  if (tile >= 0) g.handle(me.id, { type: 'attack', tile, ratio: PROFILE.ratio, ...(k.time[tile] >= 0 ? { expect: k.owner[tile] } : {}) });
 }
 
 describe.runIf(process.env.PERSON)(`a person on ${MAP}, ${LEVEL}`, () => {

@@ -98,6 +98,31 @@ describe('the sea', () => {
     expect(inBritain).toBeGreaterThan(5);
   });
 
+  it('no surprise wars: a ship sent at empty land turns home from a realm\'s beach; one sent into the unknown lands', () => {
+    const { g, me } = onChannel(4);
+    g.handle(HUMAN, { type: 'build', tile: ourCoastNear(g, me, kent), building: 'port' });
+    const brit = g.players.find((p) => p && p.name === 'Britannia')!;
+    // Give Britannia the whole coast around Kent, while our news still says it is empty.
+    map.forRadius(kent, 14, (t) => { if (map.isLand(t) && mass[t] === mass[kent] && g.owner[t] !== HUMAN) g.claimTile(t, brit.id); });
+    const k = g.knowledge.get(HUMAN)!;
+    map.forRadius(kent, 14, (t) => { if (!k.live[t]) k.set(t, 0, 0); });
+    const sail = (owner?: number) => {
+      const troops = me.troops;
+      g.handle(HUMAN, { type: 'sail', tile: kent, ratio: 0.4, ...(owner !== undefined ? { expect: owner } : {}) });
+      expect(g.shipsOf(HUMAN).length).toBe(1);
+      const s = g.shipsOf(HUMAN)[0];
+      run(g, Math.ceil((s.path.length / SHIP_SPEED) * TICKS_PER_SECOND) + 2);
+      return { s, sent: troops - me.troops };
+    };
+    const first = sail(0);
+    expect(g.owner[first.s.landing]).toBe(brit.id); // turned home: nothing taken
+    expect(me.troops).toBeGreaterThan(29000); // and the troops came back
+    expect(k.owner[first.s.landing]).toBe(brit.id); // but now we know who holds that coast
+    const second = sail();
+    expect(g.owner[second.s.landing]).toBe(HUMAN); // into the unknown: it lands on Britannia
+    expect(g.attacksBy(HUMAN).some((a) => a.target === brit.id)).toBe(true);
+  });
+
   it(`at most ${MAX_SHIPS} ships are at sea at once`, () => {
     const { g, me } = onChannel(3);
         g.handle(HUMAN, { type: 'build', tile: ourCoastNear(g, me, kent), building: 'port' });
