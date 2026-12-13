@@ -7,7 +7,7 @@ import {
   HELD_LAND_SPEED, ROUGH_LOSS, SCOUT_GOLD, SCOUT_LINGER_TICKS, SCOUT_SIGHT, SCOUT_SIGHT_EVERY, SCOUT_SPEED, SCOUT_TROOPS, SIGNAL_RANGE,
   PEACE_SECONDS, SIGNAL_TOWER_SIGHT, SPAWN_RADIUS, SPEARHEAD_PULL, START_GOLD, START_TROOPS, TICKS_PER_SECOND,
   TOWER_ALARM_COOLDOWN_TICKS, TOWER_SIGHT, TRIBE_DEFENCE, TRIBE_SPAWN_RADIUS, TRIBE_START_TROOPS, UNITS, WALLS_BONUS,
-  TIME_WARNINGS, MATCH_MINUTES, WILD_COST, WILD_SPEED, WIN_SHARE, buildingCost, goldIncome, troopCap, troopGrowth,
+  TIME_WARNINGS, DEFAULT_MATCH_MINUTES, MATCH_MINUTES, WILD_COST, WILD_SPEED, WIN_SHARE, buildingCost, goldIncome, troopCap, troopGrowth,
 } from './config';
 import { TileHeap } from './heap';
 import { Building, Knowledge } from './knowledge';
@@ -156,7 +156,7 @@ export class Game {
     this.map = map;
     this.opts = opts;
     this.rng = new Rng(opts.seed);
-    const minutes = opts.minutes ?? MATCH_MINUTES[map.id];
+    const minutes = opts.minutes ?? MATCH_MINUTES[map.id] ?? DEFAULT_MATCH_MINUTES;
     this.endTick = minutes ? Math.round(minutes * 60 * TICKS_PER_SECOND) : -1;
     this.owner = new Uint16Array(map.size);
     this.cellsX = Math.ceil(map.width / NEWS_CELL);

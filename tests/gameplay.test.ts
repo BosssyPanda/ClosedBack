@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { Game, Player } from '../src/game/game';
 import {
-  CROSSBOW_DEFENCE, GARRISON_DEFENCE, MATCH_MINUTES, POST_DEFENCE, RESEARCH, ROUGH_LOSS, SCOUT_LINGER_TICKS, SIGNAL_TOWER_SIGHT, TOWER_SIGHT,
+  CROSSBOW_DEFENCE, DEFAULT_MATCH_MINUTES, GARRISON_DEFENCE, MATCH_MINUTES, POST_DEFENCE, RESEARCH, ROUGH_LOSS, SCOUT_LINGER_TICKS, SIGNAL_TOWER_SIGHT, TOWER_SIGHT,
   UNITS, buildingCost,
 } from '../src/game/config';
 import { GROUND } from '../src/game/map';
@@ -341,10 +341,11 @@ describe('ground', () => {
 });
 
 describe('match clock', () => {
-  it('World matches have a 20 to 30 minute clock; Europe has none', () => {
+  it('World matches have a 20 to 30 minute clock; other maps use the default clock', () => {
     expect(MATCH_MINUTES.world).toBeGreaterThanOrEqual(20);
     expect(MATCH_MINUTES.world).toBeLessThanOrEqual(30);
-    expect(new Game(map, { seed: 1, human: true }).endTick).toBe(-1);
+    expect(new Game(map, { seed: 1, human: true }).endTick).toBe(DEFAULT_MATCH_MINUTES ? DEFAULT_MATCH_MINUTES * 600 : -1);
+    expect(new Game(map, { seed: 1, human: true, minutes: 0 }).endTick).toBe(-1);
   });
 
   it('when time runs out the biggest realm wins, after a warning, and people can play on', () => {
