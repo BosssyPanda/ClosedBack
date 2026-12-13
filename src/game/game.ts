@@ -3,7 +3,7 @@ import {
   CROSSBOW_DEFENCE, ENEMY_SPEED, FAST_SCOUT_SIGHT, FAST_SCOUT_SPEED, GARRISON_DEFENCE, GARRISON_RADIUS, IRON_LOSS,
   LONGBOW_BONUS, MAX_POSTS, MAX_SCOUTS, MAX_TILES_PER_TICK, MEDIEVAL_CAP, MEDIEVAL_CAVALRY_SPEED, MEDIEVAL_GOLD,
   MEDIEVAL_INFANTRY_LOSS, MEDIEVAL_SIEGE_FORT, MIN_POST_TROOPS, MIN_SPAWN_GAP, NEWS_CELL, NOTICE_TICKS, ONE_ONLY,
-  PIGEON_RANGE, POST_DEFENCE, POST_RADIUS, RELAY_SPEED, RESEARCH, RIDER_COOLDOWN_TICKS, RIDER_SIGHT, RIDER_SPEED,
+  PIGEON_RANGE, POST_DEFENCE, POST_RADIUS, RELAY_SPEED, RESEARCH, RETREAT_KEEP, RIDER_COOLDOWN_TICKS, RIDER_SIGHT, RIDER_SPEED,
   HELD_LAND_SPEED, ROUGH_LOSS, SCOUT_GOLD, SCOUT_LINGER_TICKS, SCOUT_SIGHT, SCOUT_SIGHT_EVERY, SCOUT_SPEED, SCOUT_TROOPS, SIGNAL_RANGE,
   PEACE_SECONDS, SIGNAL_TOWER_SIGHT, SPAWN_RADIUS, SPEARHEAD_PULL, START_GOLD, START_TROOPS, TICKS_PER_SECOND,
   TOWER_ALARM_COOLDOWN_TICKS, TOWER_SIGHT, TRIBE_DEFENCE, TRIBE_SPAWN_RADIUS, TRIBE_START_TROOPS, UNITS, WALLS_BONUS,
@@ -276,6 +276,7 @@ export class Game {
       case 'scout': return this.sendScouts(playerId, intent.tile);
       case 'post': return this.postArchers(playerId, intent.tile, intent.ratio);
       case 'recall': return this.recallPost(playerId, intent.post);
+      case 'retreat': return this.retreat(playerId, intent.attack);
       case 'research': return this.startResearch(playerId, intent.item);
     }
   }
@@ -550,6 +551,20 @@ export class Game {
     if (!p || !ps) return;
     p.troops += ps.troops;
     this.removePost(ps);
+  }
+
+  /** The player pulls a march back. Troops still marching come home, less what is lost on the way. */
+  private retreat(playerId: number, attackId: number): void {
+    const p = this.players[playerId];
+    const a = this.attacks.find((x) => x.id === attackId && x.attacker === playerId);
+    if (!p?.alive || !a) return;
+    const home = Math.floor(Math.max(0, a.troops) * RETREAT_KEEP);
+    p.troops += home;
+    this.removeAttack(a);
+    if (p.kind === 'human') {
+      const where = a.target ? this.displayName(a.target, p.id) : 'empty land';
+      this.report(p.id, 'self', `Our march into ${where} near ${this.map.nearestTown(a.focus)} turned back. ${home} troops came home.`, a.focus, 0);
+    }
   }
 
   private removePost(ps: Post): void {

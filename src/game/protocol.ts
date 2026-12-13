@@ -18,6 +18,8 @@ export type Intent =
   | { type: 'scout'; tile: number }
   | { type: 'post'; tile: number; ratio: number }
   | { type: 'recall'; post: number }
+  /** Pull a march back: it stops, and most of its remaining troops come home (RETREAT_KEEP). */
+  | { type: 'retreat'; attack: number }
   | { type: 'research'; item: ResearchId };
 
 export type ClientMessage =

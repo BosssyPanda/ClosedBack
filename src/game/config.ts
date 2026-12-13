@@ -84,6 +84,8 @@ export const TRIBE_DEFENCE = 0.45; // tribes are easier to attack
 export const WILD_SPEED = 0.6;
 export const ENEMY_SPEED = 0.25;
 export const MAX_TILES_PER_TICK = 60;
+/** Share of a march's remaining troops that come home when it is pulled back. */
+export const RETREAT_KEEP = 0.8;
 /** Spearhead marches: how hard an attack pulls toward the spot you clicked (per tile of distance). */
 export const SPEARHEAD_PULL = 0.45;
 

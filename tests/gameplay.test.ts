@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { Game, Player } from '../src/game/game';
 import {
-  CROSSBOW_DEFENCE, DEFAULT_MATCH_MINUTES, GARRISON_DEFENCE, MATCH_MINUTES, POST_DEFENCE, RESEARCH, ROUGH_LOSS, SCOUT_LINGER_TICKS, SIGNAL_TOWER_SIGHT, TOWER_SIGHT,
+  CROSSBOW_DEFENCE, DEFAULT_MATCH_MINUTES, GARRISON_DEFENCE, MATCH_MINUTES, POST_DEFENCE, RESEARCH, RETREAT_KEEP, ROUGH_LOSS, SCOUT_LINGER_TICKS, SIGNAL_TOWER_SIGHT, TOWER_SIGHT,
   UNITS, buildingCost,
 } from '../src/game/config';
 import { GROUND } from '../src/game/map';
@@ -396,6 +396,22 @@ describe('orders', () => {
     g.claimTile = (t, o) => { if (o === HUMAN && map.x(t) < cx - 4) westTaken++; orig(t, o); };
     run(g, 40);
     expect(westTaken).toBeGreaterThan(50);
+  });
+
+  it('a march can be pulled back: it stops and most of its troops come home', () => {
+    const { g, me } = solo(23);
+    run(g, 5);
+    const target = borderTileOf(g, me, 'wild');
+    g.handle(HUMAN, { type: 'attack', tile: target, ratio: 0.5, expect: 0 });
+    run(g, 3);
+    const [a] = g.attacksBy(HUMAN);
+    expect(a).toBeTruthy();
+    const before = me.troops, marching = a.troops;
+    g.handle(2, { type: 'retreat', attack: a.id }); // someone else's march: ignored
+    expect(g.attacksBy(HUMAN).length).toBe(1);
+    g.handle(HUMAN, { type: 'retreat', attack: a.id });
+    expect(g.attacksBy(HUMAN).length).toBe(0);
+    expect(me.troops).toBeCloseTo(before + Math.floor(marching * RETREAT_KEEP), 5);
   });
 
   it('an order goes against the owner the player saw, never one it could not know about', () => {
