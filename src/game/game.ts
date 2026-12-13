@@ -11,15 +11,15 @@ import {
 } from './config';
 import { TileHeap } from './heap';
 import { Building, Knowledge } from './knowledge';
-import { GameMap, tileAtLatLon } from './map';
+import { GameMap, GROUND } from './map';
 import type { BuildingType, Intent, PlayerInfo, PlayerKind, Report, ReportKind, ResearchId, SeenAttack, UnitType } from './protocol';
 import { Rng } from './rng';
-import { COUNTRIES, HUMAN_COLOR, TRIBES, TRIBE_COLORS } from './setup';
+import { HUMAN_COLOR, TRIBE_COLORS } from './setup';
 import { thinkCountry, thinkTribe } from './ai';
 import { General, generalFor } from './generals';
 
-/** Rough ground (when the map has terrain): forest 1, hills 2, mountains 3. */
-const ROUGH = new Set([1, 2, 3]);
+/** Rough ground: forest, hills and mountains cost attackers more troops. */
+const ROUGH = new Set<number>([GROUND.FOREST, GROUND.HILLS, GROUND.MOUNTAINS]);
 const NO_BUILDINGS = (): Record<BuildingType, number> => ({ city: 0, tower: 0, garrison: 0, stables: 0, workshop: 0 });
 
 export interface Player {
@@ -155,9 +155,9 @@ export class Game {
     const humans = opts.humans ?? (opts.human ? [{ name: 'Your realm', color: HUMAN_COLOR }] : []);
     for (const h of humans) this.humanIds.push(this.addPlayer(h.name, h.color, 'human'));
     this.humanId = this.humanIds.length ? this.humanIds[0] : -1;
-    for (const c of COUNTRIES.slice(0, opts.aiCountries ?? COUNTRIES.length)) {
+    for (const c of map.countries.slice(0, opts.aiCountries ?? map.countries.length)) {
       const id = this.addPlayer(c.name, c.color, 'country');
-      this.players[id].home = tileAtLatLon(map, c.lat, c.lon);
+      this.players[id].home = c.tile;
     }
     for (const p of this.players) if (p && p.kind !== 'tribe') this.knowledge.set(p.id, new Knowledge(p.id, map));
 
@@ -226,11 +226,10 @@ export class Game {
   private startPlaying(): void {
     // Tribes settle their historical homes, if nobody is there yet.
     const taken: number[] = this.players.filter((p) => p && p.spawned).map((p) => p.capital);
-    const limit = this.opts.tribes ?? TRIBES.length;
+    const limit = this.opts.tribes ?? this.map.tribes.length;
     let colour = 0;
-    for (const [name, lat, lon] of TRIBES) {
+    for (const { name, tile: t } of this.map.tribes) {
       if (colour >= limit) break;
-      const t = tileAtLatLon(this.map, lat, lon, 4);
       if (t < 0 || this.owner[t] !== 0) continue;
       const near = taken.some((o) => this.map.dist(o, t) < (this.players[this.owner[o]]?.kind === 'tribe' ? 9 : 14));
       if (near) continue;
@@ -420,9 +419,10 @@ export class Game {
     return unit === 'siege' && p.era >= 1 ? MEDIEVAL_SIEGE_FORT : UNITS[unit].fort;
   }
 
-  /** How much harder tile t is to take, from garrisons, cities and archer posts near it. */
+  /** How much harder tile t is to take, from garrisons, cities, archer posts and rough ground. */
   defenceAt(t: number, defender: number, unit: UnitType, attacker: Player): { mult: number; post: Post | null } {
     const d = this.players[defender];
+    if (!d) return { mult: ROUGH.has(this.map.ground[t]) ? ROUGH_LOSS[unit] : 1, post: null }; // empty land
     let fort = 1;
     const walls = d.done.has('walls') ? WALLS_BONUS : 0;
     const castles = d.done.has('castles');
@@ -442,8 +442,7 @@ export class Game {
       if (this.map.dist(ps.tile, t) <= this.postRadius(d)) { post = ps; break; }
     }
     if (post) mult *= this.postDefence(d);
-    const ground = (this.map as { ground?: Uint8Array }).ground;
-    if (ground && ROUGH.has(ground[t])) mult *= ROUGH_LOSS[unit];
+    if (ROUGH.has(this.map.ground[t])) mult *= ROUGH_LOSS[unit];
     return { mult, post };
   }
   postRadius(p: Player): number {
@@ -617,11 +616,7 @@ export class Game {
     const b: Building = { type, owner: playerId };
     this.buildings.set(tile, b);
     p.counts[type]++;
-    if (type === 'tower') {
-      // A new watchtower sees at once.
-      const k = this.knowledge.get(playerId);
-      if (k) this.refreshSight(p, k); else p.sightDirty = true;
-    }
+    if (type === 'tower') p.sightDirty = true; // it sees from the next tick
     for (const k of this.knowledge.values()) {
       if (k.live[tile] || k.playerId === playerId) k.setBuilding(tile, b);
     }
@@ -688,8 +683,7 @@ export class Game {
           cost = (WILD_COST * 0.5 + density * ATTACK_LOSS * (def.kind === 'tribe' ? TRIBE_DEFENCE : 1)) * d.mult;
           defLoss = density;
         } else {
-          const ground = (this.map as { ground?: Uint8Array }).ground;
-          if (ground && ROUGH.has(ground[t])) cost *= ROUGH_LOSS[a.unit];
+          if (ROUGH.has(this.map.ground[t])) cost *= ROUGH_LOSS[a.unit];
         }
         cost *= lossMult;
         if (a.troops < cost) { ended = true; break; }

@@ -272,6 +272,8 @@ export class MapGL {
   private palData = new Uint8Array(1024 * 4);
   private u: Record<string, WebGLUniformLocation | null> = {};
   private paletteKey = '';
+  private textures: WebGLTexture[] = [];
+  private buffer: WebGLBuffer | null = null;
 
   static create(canvas: HTMLCanvasElement, s: ClientState, base: BaseLayers, pal: Palette): MapGL | null {
     try {
@@ -305,6 +307,7 @@ export class MapGL {
       this.u[info.name] = gl.getUniformLocation(prog, info.name);
     }
     const buf = gl.createBuffer();
+    this.buffer = buf;
     gl.bindBuffer(gl.ARRAY_BUFFER, buf);
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
     gl.enableVertexAttribArray(0);
@@ -347,6 +350,7 @@ export class MapGL {
   private texture(unit: number, name: string, filter: number): WebGLTexture {
     const gl = this.gl;
     const t = gl.createTexture()!;
+    this.textures.push(t);
     gl.activeTexture(gl.TEXTURE0 + unit);
     gl.bindTexture(gl.TEXTURE_2D, t);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter);
@@ -355,6 +359,16 @@ export class MapGL {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     gl.uniform1i(this.u[name] ?? null, unit);
     return t;
+  }
+
+  /** Frees the GPU memory (when another map is picked; the canvas keeps its WebGL context). */
+  destroy(): void {
+    const gl = this.gl;
+    for (const t of this.textures) gl.deleteTexture(t);
+    this.textures = [];
+    if (this.buffer) gl.deleteBuffer(this.buffer);
+    this.buffer = null;
+    gl.deleteProgram(this.prog);
   }
 
   /** Sends what the player knows about every tile to the GPU. Called when it changes. */

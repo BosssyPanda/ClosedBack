@@ -21,10 +21,11 @@ describe('fog of war', () => {
     for (let n = 0; n <= 6000 && g.phase !== 'ended'; n++) {
       if (n > 0) {
         log.claimsThisTick = [];
+        // Drive our side with the same basic AI, through the normal rules. It acts before the tick,
+        // like a player's click, so a tower it builds is part of the sight the tick sends.
+        if (n % 20 === 5 && g.players[HUMAN].alive) thinkCountry(g, g.players[HUMAN], g.knowledge.get(HUMAN)!);
         riders = [...g.riders];
         g.step();
-        // Drive our side with the same basic AI, through the normal rules.
-        if (n % 20 === 5 && g.players[HUMAN].alive) thinkCountry(g, g.players[HUMAN], g.knowledge.get(HUMAN)!);
       }
       const v = viewFor(g, HUMAN);
       mirror.apply(v);

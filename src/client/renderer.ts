@@ -68,10 +68,10 @@ export class Renderer {
     this.canvas = canvas;
     this.base = buildBaseLayers(s.map, pal, relief);
     this.glmap = new URLSearchParams(location.search).has('map2d') ? null : MapGL.create(canvas, s, this.base, pal);
-    // Without WebGL the whole map is drawn in 2D on the overlay canvas.
-    this.overlay = this.glmap ? overlay : canvas;
-    if (!this.glmap) overlay.hidden = true;
-    this.ctx = this.overlay.getContext('2d')!;
+    // Without WebGL the whole map is drawn in 2D on the overlay canvas (it sits on top; clicks
+    // still reach the map canvas below it).
+    this.overlay = overlay;
+    this.ctx = overlay.getContext('2d')!;
     INK = pal.ink;
     TOKEN = pal.token;
     const w = s.map.width, h = s.map.height;
@@ -97,6 +97,12 @@ export class Renderer {
       c.width = Math.round(window.innerWidth * this.dpr);
       c.height = Math.round(window.innerHeight * this.dpr);
     }
+  }
+
+  /** Frees the GPU textures before a new map's renderer takes the canvas. */
+  destroy(): void {
+    this.glmap?.destroy();
+    this.glmap = null;
   }
 
   get usesGpu(): boolean {

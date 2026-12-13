@@ -1,15 +1,18 @@
 import { describe, it, expect } from 'vitest';
 import { Game, Player } from '../src/game/game';
 import {
-  CROSSBOW_DEFENCE, GARRISON_DEFENCE, POST_DEFENCE, RESEARCH, SCOUT_LINGER_TICKS, SIGNAL_TOWER_SIGHT, TOWER_SIGHT, UNITS,
-  buildingCost,
+  CROSSBOW_DEFENCE, GARRISON_DEFENCE, POST_DEFENCE, RESEARCH, ROUGH_LOSS, SCOUT_LINGER_TICKS, SIGNAL_TOWER_SIGHT, TOWER_SIGHT,
+  UNITS, buildingCost,
 } from '../src/game/config';
+import { GROUND } from '../src/game/map';
 import { viewFor } from '../src/game/session';
 import type { UnitType } from '../src/game/protocol';
 import { at, map } from './helpers';
 
 const HUMAN = 1;
 const run = (g: Game, ticks: number) => { for (let i = 0; i < ticks; i++) g.step(); };
+/** Extra cost of attacking over forest, hills or mountains (the map's real ground). */
+const rough = (t: number, u: UnitType) => ([GROUND.FOREST, GROUND.HILLS, GROUND.MOUNTAINS] as number[]).includes(map.ground[t]) ? ROUGH_LOSS[u] : 1;
 
 /** A fresh solo match with our capital in central Gaul. */
 function solo(seed = 1, lat = 47, lon = 2): { g: Game; me: Player } {
@@ -120,7 +123,7 @@ describe('troop types', () => {
     g.handle(HUMAN, { type: 'build', tile: spot, building: 'garrison' });
     expect(me.counts.garrison).toBe(1);
     const enemy = g.players.find((p) => p && p.kind === 'country')!;
-    const near = (u: UnitType) => g.defenceAt(spot, HUMAN, u, enemy).mult;
+    const near = (u: UnitType) => g.defenceAt(spot, HUMAN, u, enemy).mult / rough(spot, u);
     expect(near('infantry')).toBeCloseTo(GARRISON_DEFENCE, 5);
     expect(near('siege')).toBeLessThan(1.25);
     expect(near('cavalry')).toBeGreaterThan(GARRISON_DEFENCE);
@@ -140,7 +143,7 @@ describe('troop types', () => {
     expect(post.troops).toBe(Math.floor(troops * 0.25));
     expect(me.troops).toBeCloseTo(troops - post.troops, 0);
     const enemy = g.players.find((p) => p && p.kind === 'country')!;
-    expect(g.defenceAt(spot, HUMAN, 'infantry', enemy).mult).toBeCloseTo(POST_DEFENCE, 5);
+    expect(g.defenceAt(spot, HUMAN, 'infantry', enemy).mult).toBeCloseTo(POST_DEFENCE * rough(spot, 'infantry'), 5);
     expect(g.defenceAt(spot, HUMAN, 'infantry', enemy).post).toBe(post);
     // Archers cannot be posted on someone else's land.
     g.handle(HUMAN, { type: 'post', tile: borderTileOf(g, me, 'wild'), ratio: 0.2 });
@@ -208,9 +211,10 @@ describe('research', () => {
     g.handle(HUMAN, { type: 'research', item: 'iron' });
     expect(me.research?.item).toBe('medieval'); // one at a time
     g.handle(HUMAN, { type: 'build', tile: inner(g, me), building: 'tower' });
+    run(g, 1); // a new tower sees from the next tick
     const k = g.knowledge.get(HUMAN)!;
     expect(k.sightSources.find((s) => s.radius === TOWER_SIGHT)).toBeDefined();
-    run(g, RESEARCH.medieval.seconds * 10 - 5);
+    run(g, RESEARCH.medieval.seconds * 10 - 6);
     expect(me.era).toBe(0);
     const v = viewFor(g, HUMAN);
     expect(v.me.research?.progress).toBeGreaterThan(0.9);
@@ -222,7 +226,8 @@ describe('research', () => {
     // Medieval archer posts hold harder.
     g.handle(HUMAN, { type: 'post', tile: inner(g, me), ratio: 0.2 });
     const enemy = g.players.find((p) => p && p.kind === 'country')!;
-    expect(g.defenceAt(g.postsOf(HUMAN)[0].tile, HUMAN, 'infantry', enemy).mult).toBeCloseTo(CROSSBOW_DEFENCE, 5);
+    const postTile = g.postsOf(HUMAN)[0].tile;
+    expect(g.defenceAt(postTile, HUMAN, 'infantry', enemy).mult).toBeCloseTo(CROSSBOW_DEFENCE * rough(postTile, 'infantry'), 5);
     // Now medieval upgrades are open.
     g.handle(HUMAN, { type: 'research', item: 'castles' });
     expect(me.research?.item).toBe('castles');
@@ -307,6 +312,24 @@ describe('spearhead marches', () => {
     expect(map.dist(a.tip, target)).toBeLessThan(startD * 0.6);
     const view = viewFor(g, HUMAN);
     expect(view.me.attacks[0].tip).toBe(a.tip);
+  });
+});
+
+describe('ground', () => {
+  it('forests, hills and mountains cost attackers more, cavalry most of all', () => {
+    const { g } = solo(11);
+    const enemy = g.players.find((p) => p && p.kind === 'country')!;
+    let hill = -1, plain = -1;
+    for (let t = 0; t < map.size && (hill < 0 || plain < 0); t++) {
+      if (!map.isLand(t) || g.owner[t] !== 0) continue;
+      if (hill < 0 && map.ground[t] === GROUND.HILLS) hill = t;
+      if (plain < 0 && map.ground[t] === GROUND.PLAINS) plain = t;
+    }
+    expect(hill).toBeGreaterThanOrEqual(0);
+    expect(plain).toBeGreaterThanOrEqual(0);
+    const at = (t: number, u: UnitType) => g.defenceAt(t, 0, u, enemy).mult;
+    expect(at(hill, 'infantry')).toBeGreaterThan(at(plain, 'infantry'));
+    expect(at(hill, 'cavalry') / at(plain, 'cavalry')).toBeGreaterThan(at(hill, 'infantry') / at(plain, 'infantry'));
   });
 });
 

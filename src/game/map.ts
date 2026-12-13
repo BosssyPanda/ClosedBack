@@ -1,18 +1,88 @@
+/** Ground types, one per tile (sea tiles are 0). Built from real heights and land cover. */
+export const GROUND = { PLAINS: 0, FOREST: 1, HILLS: 2, MOUNTAINS: 3, DESERT: 4 } as const;
+export type GroundType = (typeof GROUND)[keyof typeof GROUND];
+
+/** Place names change when a player reaches the medieval era. */
+export type Era = 'ancient' | 'medieval';
+
+export interface MapPlace {
+  /** Ancient name ('' = not there in the ancient era). */
+  name: string;
+  /** Medieval name, only when it differs ('' = gone by the medieval era). */
+  medieval?: string;
+  x: number;
+  y: number;
+  kind: 'town' | 'land';
+}
+
+/** A country's start, resolved to a tile when the map was built. */
+export interface MapCountry { name: string; color: string; tile: number; lat?: number; lon?: number }
+export interface MapTribe { name: string; tile: number }
+/** A sea name label, in tiles (size = letter height in tiles, angle in radians). */
+export interface MapSea { name: string; medieval?: string; x: number; y: number; size: number; angle: number }
+
+export type MapProjection =
+  | { type: 'equirect'; lon0: number; lat1: number; cos: number; ppd: number }
+  | { type: 'equalearth'; center: number; scale: number; x0: number; y0: number };
+
 /** The map: which tiles are land, sea crossings between land pieces, and place names. */
 export interface MapData {
+  id?: string;
   name: string;
   width: number;
   height: number;
   bounds: { lon0: number; lon1: number; lat0: number; lat1: number };
+  projection?: MapProjection;
   rle: number[];
+  /** Ground type per tile, run-length encoded like rle. */
+  ground?: number[];
   crossings: [number, number][];
-  places: { name: string; x: number; y: number; kind: 'town' | 'land' }[];
+  places: MapPlace[];
+  seas?: MapSea[];
+  countries?: MapCountry[];
+  tribes?: MapTribe[];
+  /** Smooth coastlines for drawing: each ring is [x0, y0, x1, y1, ...] in tiles. */
+  coast?: number[][];
 }
 
 export const SEA = 0;
 export const LAND = 1;
 /** Land that can't be reached from the main continent: drawn, never owned. */
 export const CUT_OFF = 2;
+
+const EE = { A1: 1.340264, A2: -0.081106, A3: 0.000893, A4: 0.003796, M: Math.sqrt(3) / 2 };
+
+/** Turns a latitude and longitude into map coordinates in tiles (same maths as scripts/maps/projection.mjs). */
+export function project(data: Pick<MapData, 'bounds' | 'width' | 'projection'>, lat: number, lon: number): [number, number] {
+  const p = data.projection;
+  if (p && p.type === 'equalearth') {
+    let rel = lon - p.center;
+    while (rel < -180) rel += 360;
+    while (rel >= 180) rel -= 360;
+    const th = Math.asin(EE.M * Math.sin((lat * Math.PI) / 180));
+    const t2 = th * th, t6 = t2 * t2 * t2;
+    const x = ((rel * Math.PI) / 180) * Math.cos(th) / (EE.M * (EE.A1 + 3 * EE.A2 * t2 + t6 * (7 * EE.A3 + 9 * EE.A4 * t2)));
+    const y = th * (EE.A1 + EE.A2 * t2 + t6 * (EE.A3 + EE.A4 * t2));
+    return [p.x0 + x * p.scale, p.y0 - y * p.scale];
+  }
+  if (p && p.type === 'equirect') return [(lon - p.lon0) * p.cos * p.ppd, (p.lat1 - lat) * p.ppd];
+  // Maps built before projections were stored: equirectangular over the bounds.
+  const { lon0, lon1, lat0, lat1 } = data.bounds;
+  const cos = Math.cos((((lat0 + lat1) / 2) * Math.PI) / 180);
+  const ppd = data.width / ((lon1 - lon0) * cos);
+  return [(lon - lon0) * cos * ppd, (lat1 - lat) * ppd];
+}
+
+function unRle(rle: number[] | undefined, size: number): Uint8Array {
+  const out = new Uint8Array(size);
+  if (!rle) return out;
+  let i = 0;
+  for (let r = 0; r < rle.length; r += 2) {
+    out.fill(rle[r], i, i + rle[r + 1]);
+    i += rle[r + 1];
+  }
+  return out;
+}
 
 export class GameMap {
   readonly width: number;
@@ -23,23 +93,34 @@ export class GameMap {
   /** Extra neighbours across a short stretch of sea. */
   readonly crossingLinks = new Map<number, number[]>();
   readonly crossings: [number, number][];
-  readonly places: MapData['places'];
-  readonly towns: MapData['places'];
+  readonly places: MapPlace[];
+  readonly towns: MapPlace[];
   readonly name: string;
+  readonly id: string;
   readonly bounds: MapData['bounds'];
+  readonly projection: MapProjection | undefined;
+  /** Ground type per tile (GROUND values; all plains on maps built without it). */
+  readonly ground: Uint8Array;
+  /** Countries and tribes, in start order, with their start tiles. */
+  readonly countries: MapCountry[];
+  readonly tribes: MapTribe[];
+  readonly seas: MapSea[];
+  readonly coast: number[][];
 
   constructor(data: MapData) {
     this.name = data.name;
+    this.id = data.id ?? 'europe';
     this.width = data.width;
     this.height = data.height;
     this.size = data.width * data.height;
     this.bounds = data.bounds;
-    this.terrain = new Uint8Array(this.size);
-    let i = 0;
-    for (let r = 0; r < data.rle.length; r += 2) {
-      this.terrain.fill(data.rle[r], i, i + data.rle[r + 1]);
-      i += data.rle[r + 1];
-    }
+    this.projection = data.projection;
+    this.terrain = unRle(data.rle, this.size);
+    this.ground = unRle(data.ground, this.size);
+    this.countries = data.countries ?? [];
+    this.tribes = data.tribes ?? [];
+    this.seas = data.seas ?? [];
+    this.coast = data.coast ?? [];
     let playable = 0;
     for (let t = 0; t < this.size; t++) if (this.terrain[t] === LAND) playable++;
     this.playableTiles = playable;
@@ -52,6 +133,16 @@ export class GameMap {
     }
     this.places = data.places;
     this.towns = data.places.filter((p) => p.kind === 'town');
+  }
+
+  /** A place's name in an era ('' when it has none then). */
+  placeName(p: MapPlace, era: Era = 'ancient'): string {
+    return era === 'medieval' && p.medieval !== undefined ? p.medieval : p.name;
+  }
+
+  /** True for a crossing that leaves one edge of the world map and comes back at the other (the Bering Strait). */
+  wrapsAround(a: number, b: number): boolean {
+    return Math.abs(this.x(a) - this.x(b)) > this.width / 2;
   }
 
   isLand(t: number): boolean {
@@ -101,13 +192,15 @@ export class GameMap {
     }
   }
 
-  /** Name of the nearest town, for news reports. */
-  nearestTown(t: number): string {
+  /** Name of the nearest town in that era, for news reports. */
+  nearestTown(t: number, era: Era = 'ancient'): string {
     const x = this.x(t), y = this.y(t);
     let best = '', bestD = Infinity;
     for (const p of this.towns) {
+      const name = this.placeName(p, era);
+      if (!name) continue;
       const d = (p.x - x) ** 2 + (p.y - y) ** 2;
-      if (d < bestD) { bestD = d; best = p.name; }
+      if (d < bestD) { bestD = d; best = name; }
     }
     return best;
   }
@@ -115,11 +208,8 @@ export class GameMap {
 
 /** Finds the playable land tile nearest a latitude and longitude, or -1. */
 export function tileAtLatLon(map: GameMap, lat: number, lon: number, searchRadius = 6): number {
-  const { lon0, lon1, lat0, lat1 } = map.bounds;
-  const cos = Math.cos((((lat0 + lat1) / 2) * Math.PI) / 180);
-  const ppd = map.width / ((lon1 - lon0) * cos);
-  const px = Math.round((lon - lon0) * cos * ppd - 0.5);
-  const py = Math.round((lat1 - lat) * ppd - 0.5);
+  const [fx, fy] = project(map, lat, lon);
+  const px = Math.floor(fx), py = Math.floor(fy);
   let best = -1, bestD = Infinity;
   for (let dy = -searchRadius; dy <= searchRadius; dy++) {
     for (let dx = -searchRadius; dx <= searchRadius; dx++) {

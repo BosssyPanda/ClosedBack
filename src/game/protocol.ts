@@ -20,7 +20,7 @@ export type Intent =
   | { type: 'research'; item: ResearchId };
 
 export type ClientMessage =
-  | { type: 'start'; seed: number; speed?: number }
+  | { type: 'start'; seed: number; speed?: number; /** Map id from src/map/index.ts (default 'europe'). */ map?: string }
   | { type: 'intent'; intent: Intent }
   | { type: 'pause'; paused: boolean }
   | { type: 'keepPlaying' };

@@ -1,21 +1,24 @@
 import { CUT_OFF, GameMap } from './game/map';
 import type { BuildingType, Report, ResearchId, ServerMessage, UnitType } from './game/protocol';
 import { MIN_POST_TROOPS, RESEARCH, SCOUT_GOLD, UNITS } from './game/config';
-import { EUROPE } from './map';
+import { DEFAULT_MAP, loadMap } from './map';
+import { reliefUrl } from './map/relief';
+import { mountMapPicker } from './client/mappicker';
 import { connectSolo, Connection } from './client/connection';
 import { Renderer } from './client/renderer';
 import { ClientState, formatAge, formatNumber } from './client/state';
 import { ICONS } from './client/icons';
 import { STYLE as pal } from './client/palette';
 import type { Relief } from './client/basemap';
-import reliefUrl from './map/relief.png';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 
 for (const el of document.querySelectorAll<HTMLElement>('[data-ico]')) el.innerHTML = ICONS[el.dataset.ico!] ?? '';
 
-const map = new GameMap(EUROPE);
-const state = new ClientState(map, pal);
+// The map, screen state and renderer are rebuilt whenever a different map is picked.
+let map!: GameMap;
+let state!: ClientState;
+let mapId = DEFAULT_MAP;
 let renderer: Renderer | undefined;
 let conn: Connection | null = null;
 let ratio = 0.5;
@@ -56,10 +59,10 @@ function applyStyle(): void {
 }
 
 /** Loads the height image used for hill shading; the map still works without it. */
-async function loadRelief(): Promise<Relief | null> {
+async function loadRelief(url: string): Promise<Relief | null> {
   try {
     const img = new Image();
-    img.src = reliefUrl;
+    img.src = url;
     await img.decode();
     const c = document.createElement('canvas');
     c.width = img.naturalWidth;
@@ -78,21 +81,48 @@ async function loadRelief(): Promise<Relief | null> {
 async function boot(): Promise<void> {
   applyStyle();
   // Let the fonts load so the map names use them (give up after 2 s).
-  const [relief] = await Promise.all([
-    loadRelief(),
-    Promise.race([
-      Promise.all([document.fonts.load('700 20px "Cinzel"'), document.fonts.load('500 16px "Alegreya Sans"')]).catch(() => null),
-      new Promise((r) => setTimeout(r, 2000)),
-    ]),
+  await Promise.race([
+    Promise.all([document.fonts.load('700 20px "Cinzel"'), document.fonts.load('500 16px "Alegreya Sans"')]).catch(() => null),
+    new Promise((r) => setTimeout(r, 2000)),
   ]);
-  renderer = new Renderer($('map') as HTMLCanvasElement, $('overlay') as HTMLCanvasElement, state, pal, relief);
-  buildUnitButtons();
-  sizeMinimap();
-  requestAnimationFrame(frame);
   const go = $<HTMLButtonElement>('go');
+  const picker = mountMapPicker($('mappick'), mapId, async (id) => {
+    go.disabled = true;
+    go.textContent = 'Drawing the map…';
+    picker.setBusy(true);
+    await prepareMap(id);
+    picker.setBusy(false);
+    go.disabled = false;
+    go.textContent = 'Start a match';
+  });
+  picker.setBusy(true);
+  await prepareMap(mapId);
+  picker.setBusy(false);
+  buildUnitButtons();
+  requestAnimationFrame(frame);
   go.disabled = false;
   go.textContent = 'Start a match';
   go.onclick = start;
+}
+
+/** Loads a map and builds the screen state and renderer for it. Call before a match starts on that map. */
+async function prepareMap(id: string): Promise<void> {
+  const [data, relief] = await Promise.all([loadMap(id), loadRelief(reliefUrl(id))]);
+  // Let the button text paint before the base map is drawn (it takes a moment on big maps).
+  await new Promise((r) => setTimeout(r, 30));
+  mapId = id;
+  map = new GameMap(data);
+  state = new ClientState(map, pal);
+  renderer?.destroy();
+  renderer = new Renderer($('map') as HTMLCanvasElement, $('overlay') as HTMLCanvasElement, state, pal, relief);
+  sizeMinimap();
+}
+
+/** Start hint naming the map's great powers. */
+function spawnHint(): string {
+  const names = map.countries.map((c) => c.name);
+  const list = names.length <= 3 ? names.join(', ').replace(/, ([^,]*)$/, ' and $1') : `${names.slice(0, 3).join(', ')} and the other empires`;
+  return `Click open land to found your capital. Stay clear of ${list}.`;
 }
 
 async function start(): Promise<void> {
@@ -100,11 +130,11 @@ async function start(): Promise<void> {
   conn = await connectSolo();
   conn.onMessage(onMessage);
   // #fast in the address runs the clock faster, for testing.
-  conn.send({ type: 'start', seed: Math.floor(Math.random() * 1e9), speed: location.hash === '#fast' ? 5 : 1 });
+  conn.send({ type: 'start', seed: Math.floor(Math.random() * 1e9), speed: location.hash === '#fast' ? 5 : 1, map: mapId });
   $('start').hidden = true;
   for (const id of ['topbar', 'cards', 'bottom', 'minibox', 'legend']) $(id).hidden = false;
   renderUnits();
-  showBanner('Click open land to found your capital. Stay clear of Rome, Macedon and Britannia.', 0, true);
+  showBanner(spawnHint(), 0, true);
 }
 
 function onMessage(msg: ServerMessage): void {
@@ -300,7 +330,7 @@ function showBanner(text: string, ms: number, spawn = false): void {
   b.hidden = false;
   clearTimeout(bannerTimer);
   if (ms) bannerTimer = window.setTimeout(() => {
-    if (state.phase === 'spawn') showBanner('Click open land to found your capital. Stay clear of Rome, Macedon and Britannia.', 0, true);
+    if (state.phase === 'spawn') showBanner(spawnHint(), 0, true);
     else hideBanner();
   }, ms);
 }
@@ -343,7 +373,7 @@ function buildUnitButtons(): void {
 }
 
 function renderUnits(): void {
-  const me = state.me;
+  const me = state?.me;
   for (const b of $('units').querySelectorAll<HTMLButtonElement>('button')) {
     const u = b.dataset.unit as UnitType;
     const ok = !me || me.units[u];
