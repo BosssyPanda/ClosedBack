@@ -299,7 +299,9 @@ function renderBoard(force = false): void {
         : age < 2 ? `<span class="tr">${formatNumber(k.troops)}</span>`
         : `<span class="tr old" title="Last seen ${formatAge(Math.round(age))} ago">${formatNumber(k.troops)}<small>${shortAge(age)}</small></span>`;
     }
-    return `<li data-id="${id}" class="${id === state.you ? 'you' : ''}"><span class="rk">${rank}</span><span class="sw" style="background:${p.color}"></span><span class="nm">${id === leader ? CROWN_SVG : ''}${esc(state.name(id))}</span><span class="ld">${share.toFixed(share < 10 ? 1 : 0)}%</span>${troops}</li>`;
+    // Under the name: the general who leads it, or what kind of realm it is.
+    const sub = id === state.you ? 'you' : p.general ?? (p.kind === 'tribe' ? 'tribe' : '');
+    return `<li data-id="${id}" class="${id === state.you ? 'you' : ''}"><span class="rk">${rank}</span><span class="sw" style="background:${p.color}"></span><span class="nm"><b>${id === leader ? CROWN_SVG : ''}${esc(state.name(id))}</b>${sub ? `<small>${esc(sub)}</small>` : ''}</span><span class="ld">${share.toFixed(share < 10 ? 1 : 0)}%</span>${troops}</li>`;
   };
   let html = shown.map((id, i) => row(id, i + 1)).join('');
   if (youAt >= top) html += `<li class="gap"></li>${row(state.you, youAt + 1)}`;
@@ -724,10 +726,10 @@ function openMenu(tile: number, sx: number, sy: number, refresh = false): void {
     const note = unit === 'archers'
       ? 'Archers guard our own land; this march uses infantry.'
       : !me.units[unit] ? `No ${unitName(unit).toLowerCase()} yet; this march uses infantry.`
-      : 'Change the troop type and size at the bottom.';
+      : '';
     html = `<div class="head"><b>${esc(who)}</b><span>near ${esc(town)} · ${groundName(tile)}${age}</span></div>${general}
       ${unit === 'scouts' ? scoutBtn + attackBtn : attackBtn + scoutBtn}
-      <div class="note">${esc(note)}</div>`;
+      ${note ? `<div class="note">${esc(note)}</div>` : ''}`;
   }
   menu.innerHTML = html;
   menu.hidden = false;
