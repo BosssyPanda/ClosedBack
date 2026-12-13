@@ -108,7 +108,28 @@ button.on { border-color: var(--gold); color: var(--gold); }
 @media (max-width: 1600px) { #eraname { display: none; } }
 
 /* Top left: the leaderboard. */
-#board { top: var(--gap); left: var(--gap); width: 312px; padding: 8px 0 6px; }
+/* Left column: the realms, and the goals under them */
+#leftcol { position: fixed; top: var(--gap); left: var(--gap); width: 312px; display: flex; flex-direction: column; gap: 8px; pointer-events: none; }
+#leftcol > .panel { position: static; pointer-events: auto; }
+#goals { padding: 8px 12px 9px; }
+#goals .gh { font: 700 13px var(--title-font); letter-spacing: 0.12em; text-transform: uppercase; color: var(--gold); margin-bottom: 5px; }
+#goallist { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+#goallist li { display: flex; gap: 9px; align-items: flex-start; transition: opacity 0.4s; }
+#goallist .ck { flex: none; width: 17px; height: 17px; margin-top: 1px; border-radius: 50%; box-shadow: inset 0 0 0 1.6px var(--gold-line); color: #1d1914; display: flex; align-items: center; justify-content: center; }
+#goallist .ck svg { width: 13px; height: 13px; }
+#goallist li.done .ck { background: var(--c-rate); box-shadow: none; animation: goalpop 0.5s ease-out; }
+#goallist li.done .gt { opacity: 0.6; text-decoration: line-through; }
+#goallist .gt { display: flex; flex-direction: column; line-height: 1.15; }
+#goallist .gt b { font-size: 14.5px; font-weight: 700; }
+#goallist .gt small { font-size: 12.5px; color: var(--sub); }
+@keyframes goalpop { 0% { transform: scale(0.4); } 70% { transform: scale(1.25); } 100% { transform: scale(1); } }
+/* Alerts under the top-right cluster (after Hearts of Iron's): click one to do it */
+#alerts { position: fixed; top: calc(var(--gap) + 52px); right: var(--gap); display: flex; gap: 6px; z-index: 4; }
+#alerts .alert { min-height: 30px; padding: 0 11px 0 8px; gap: 6px; border-radius: 15px; background: var(--panel); border: 1px solid var(--gold-line); color: var(--text); font: 600 13.5px var(--body-font); box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3); animation: alertin 0.35s ease-out; }
+#alerts .alert:hover { background: var(--panel-2); border-color: var(--gold); }
+#alerts .alert .ico { width: 17px; height: 17px; color: var(--gold); }
+@keyframes alertin { from { opacity: 0; transform: translateY(-6px); } to { opacity: 1; transform: none; } }
+#board { width: 312px; padding: 8px 0 6px; }
 #board .bh { display: flex; align-items: center; gap: 8px; padding: 0 8px 0 12px; }
 #board .ttl { font: 700 13px var(--title-font); letter-spacing: 0.12em; text-transform: uppercase; color: var(--gold); }
 #board .win { margin-left: auto; font: 700 15px var(--body-font); font-variant-numeric: tabular-nums; color: var(--text); }

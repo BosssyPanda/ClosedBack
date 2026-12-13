@@ -11,7 +11,8 @@
   <canvas id="map"></canvas>
   <canvas id="overlay"></canvas>
 
-  <!-- Top left: the realms, ranked by land as far as our news tells us. -->
+  <!-- Top left: the realms, ranked by land as far as our news tells us, and the goals under them. -->
+  <div id="leftcol">
   <aside id="board" class="panel" hidden>
     <div class="bh">
       <span class="ttl">Realms</span>
@@ -21,9 +22,17 @@
     <div class="goal"><span class="bar"><span id="landbar"></span><i></i></span><span class="sub">80% wins</span></div>
     <ol id="boardrows"></ol>
   </aside>
+  <section id="goals" class="panel" hidden aria-label="Goals">
+    <div class="gh">Goals</div>
+    <ol id="goallist"></ol>
+  </section>
+  </div>
 
   <!-- Top centre: what is under the cursor. -->
   <div id="hoverbar" class="panel" hidden></div>
+
+  <!-- Under the top right: what needs doing now (click one to do it). -->
+  <div id="alerts" hidden></div>
 
   <!-- Top right: time, research, news, help, pause. -->
   <header id="topbar" class="panel" hidden>

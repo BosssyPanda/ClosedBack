@@ -9,6 +9,7 @@ import { initLobby } from './client/lobby';
 import { Renderer } from './client/renderer';
 import { ClientState, formatAge, formatNumber } from './client/state';
 import { ICONS } from './client/icons';
+import { Goals } from './client/goals';
 import { STYLE as pal } from './client/palette';
 import type { Relief } from './client/basemap';
 import { frameBegin, frameEnd, perfFlags, timed } from './client/perf';
@@ -187,10 +188,19 @@ function onMessage(msg: ServerMessage): void {
 
 /** The match screen appears with the first view, so the start card says "Preparing…" until the rules are ready. */
 let matchShown = true;
+/** Teaching goals and alerts; made fresh for each match. */
+let goals: Goals | null = null;
+
 function showMatch(): void {
   matchShown = true;
   $('start').hidden = true;
   for (const el of ['topbar', 'cards', 'bottom', 'minibox', 'board']) $(el).hidden = false;
+  goals = new Goals($('goals'), $('goallist'), $('alerts'), {
+    buildCity: () => armBuild('city'),
+    openResearch: () => { if ($('research').hidden !== false) $('erabtn').click(); },
+    troopsFull: () => showBanner('Your army is full and has stopped growing. Click land to send a march.', 3500),
+  });
+  goals.onDone = (text) => showBanner(`Goal done: ${text}`, 2200);
   renderUnits();
   renderBuilds();
   showBanner(spawnHint(), 0, true);
@@ -224,6 +234,7 @@ function updateHud(): void {
   $('troopbar').style.width = `${Math.min(100, (me.troops / me.cap) * 100)}%`;
   $('gold').textContent = formatNumber(me.gold);
   $('goldrate').textContent = `+${formatNumber(Math.round(me.goldRate))}/s`;
+  goals?.update(state, !!placing);
   goldReward(me.gold, me.goldRate);
 
   // Riders still on the road: news we know is coming but do not have yet.
