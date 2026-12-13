@@ -1,8 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import { Game, Player, Rider } from '../src/game/game';
 import { thinkCountry } from '../src/game/ai';
-import { ATTACK_REVEAL, CAPITAL_SIGHT, TOWER_SIGHT } from '../src/game/config';
-import type { Intent } from '../src/game/protocol';
+import { ATTACK_REVEAL, CAPITAL_SIGHT, SIGNAL_TOWER_SIGHT, TOWER_SIGHT } from '../src/game/config';
+import type { Intent, UnitType } from '../src/game/protocol';
 import { viewFor } from '../src/game/session';
 import { Mirror, TruthLog, at, map } from './helpers';
 
@@ -52,12 +52,14 @@ describe('fog of war', () => {
           byRider++;
         }
       }
-      // 4. Live sight is exactly what our own capital and towers can see.
+      // 4. Live sight is exactly what our own capital, towers and scouts can see.
       if (v.live) {
         const expected = new Uint8Array(map.size);
         const me = g.players[HUMAN];
+        const tower = me.era >= 1 ? SIGNAL_TOWER_SIGHT : TOWER_SIGHT;
         if (me.capital >= 0) map.forRadius(me.capital, CAPITAL_SIGHT, (t) => { expected[t] = 1; });
-        for (const [t, b] of g.buildings) if (b.owner === HUMAN && b.type === 'tower') map.forRadius(t, TOWER_SIGHT, (x) => { expected[x] = 1; });
+        for (const [t, b] of g.buildings) if (b.owner === HUMAN && b.type === 'tower') map.forRadius(t, tower, (x) => { expected[x] = 1; });
+        for (const s of g.scoutsOf(HUMAN)) map.forRadius(map.tile(Math.floor(s.x), Math.floor(s.y)), s.sight, (x) => { expected[x] = 1; });
         expect(v.live).toEqual(expected);
       }
       prevLive = mirror.live;
@@ -77,12 +79,15 @@ describe('fog of war', () => {
       const intents: Intent[] = [];
       const facade = {
         map: g.map, rng: g.rng, tick: g.tick,
-        players: g.players.map((x) => (x ? { id: x.id, kind: x.kind } : x)),
+        players: g.players.map((x) => (x ? { id: x.id, kind: x.kind, home: x.home } : x)),
         cap: (q: Player) => g.cap(q),
         costs: (q: Player) => g.costs(q),
+        canUse: (q: Player, u: UnitType) => g.canUse(q, u),
+        unitGold: (u: UnitType, n: number) => g.unitGold(u, n),
         attacksBy: (id: number) => g.attacksBy(id),
+        scoutsOf: (id: number) => g.scoutsOf(id),
         handle: (_id: number, intent: Intent) => intents.push(intent),
-        startAttack: (_id: number, tile: number, ratio: number) => intents.push({ type: 'attack', tile, ratio }),
+        startAttack: (_id: number, tile: number, ratio: number, unit: UnitType) => intents.push({ type: 'attack', tile, ratio, unit }),
       };
       const k = g.knowledge.get(p.id)!;
       p.troops = g.cap(p) * 0.9; // make sure it wants to act

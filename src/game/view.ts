@@ -1,7 +1,15 @@
-import type { GameResult, Player, Rider } from './game';
+import type { Attack, GameResult, Player, Post, Rider, Scout } from './game';
 import type { Knowledge } from './knowledge';
-import type { ViewMessage } from './protocol';
-import { cityCost, goldIncome, towerCost, troopCap } from './config';
+import type { BuildingType, SeenAttack, UnitType, ViewMessage } from './protocol';
+import { MEDIEVAL_CAP, MEDIEVAL_GOLD, ONE_ONLY, POST_RADIUS, UNITS, buildingCost, goldIncome, troopCap } from './config';
+
+/** Things outside Knowledge that one player may see: their own scouts and posts, and marches in their live sight. */
+export interface ViewExtras {
+  scouts: Scout[];
+  posts: Post[];
+  postRadius: number;
+  seen: SeenAttack[];
+}
 
 /**
  * Builds what one player's screen receives. It reads ONLY that player's Knowledge, their own
@@ -11,8 +19,9 @@ export function buildView(
   k: Knowledge,
   me: Player,
   myRiders: Rider[],
-  attacks: { id: number; target: number; troops: number; taken: number }[],
+  attacks: Attack[],
   state: { tick: number; phase: ViewMessage['phase']; paused: boolean; result: GameResult | null; you: number },
+  extras: ViewExtras = { scouts: [], posts: [], postRadius: POST_RADIUS, seen: [] },
 ): ViewMessage {
   const dirty = k.drainDirty();
   const tiles = Int32Array.from(dirty);
@@ -31,15 +40,29 @@ export function buildView(
     me: {
       alive: me.alive,
       troops: Math.floor(me.troops),
-      cap: Math.floor(troopCap(me.tiles, me.cities, false)),
+      cap: Math.floor(troopCap(me.tiles, me.counts.city, false, me.era >= 1 ? MEDIEVAL_CAP : 1)),
       gold: Math.floor(me.gold),
-      goldRate: goldIncome(me.tiles, me.cities),
+      goldRate: goldIncome(me.tiles, me.counts.city, me.era >= 1 ? MEDIEVAL_GOLD : 1),
       knownTiles: 0,
       capital: me.capital,
-      attacks: attacks.map((a) => ({ id: a.id, target: a.target, troops: Math.floor(a.troops), taken: a.taken })),
-      cityCost: cityCost(me.cities),
-      towerCost: towerCost(me.towers),
+      attacks: attacks.map((a) => ({
+        id: a.id, target: a.target, troops: Math.floor(a.troops), taken: a.taken, unit: a.unit, tip: a.tip, focus: a.focus,
+      })),
+      era: me.era,
+      research: me.research ? {
+        item: me.research.item,
+        progress: Math.min(1, (state.tick - me.research.startTick) / Math.max(1, me.research.endTick - me.research.startTick)),
+      } : null,
+      done: [...me.done],
+      costs: costsOf(me),
+      counts: { ...me.counts },
+      units: unitsOf(me),
+      scouts: extras.scouts.map((s) => ({
+        id: s.id, x: s.x, y: s.y, targetX: s.tx, targetY: s.ty, sight: s.sight, leaveTick: s.leaveTick,
+      })),
+      posts: extras.posts.map((p) => ({ id: p.id, tile: p.tile, troops: Math.floor(p.troops), radius: extras.postRadius })),
     },
+    seen: extras.seen,
     riders: myRiders.map((r) => ({ id: r.id, from: r.from, to: r.to, departTick: r.departTick, arriveTick: r.arriveTick })),
     reports: k.newReports,
   };
@@ -62,3 +85,22 @@ export function buildView(
   }
   return msg;
 }
+
+function costsOf(p: Player): Record<BuildingType, number> {
+  const out = {} as Record<BuildingType, number>;
+  for (const k of Object.keys(p.counts) as BuildingType[]) {
+    out[k] = ONE_ONLY.includes(k) && p.counts[k] > 0 ? 0 : buildingCost(k, p.counts[k]);
+  }
+  return out;
+}
+
+function unitsOf(p: Player): Record<UnitType, boolean> {
+  const out = {} as Record<UnitType, boolean>;
+  for (const k of Object.keys(UNITS) as UnitType[]) {
+    const needs = UNITS[k].needs;
+    out[k] = !needs || p.counts[needs] > 0;
+  }
+  return out;
+}
+
+

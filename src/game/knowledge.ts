@@ -68,6 +68,12 @@ export class Knowledge {
     this.buildingsChanged = true;
   }
 
+  /** Mark everything that is only sent when it changes as changed, so the next view carries all of it (reconnects). */
+  markAllChanged(): void {
+    this.liveChanged = true;
+    this.buildingsChanged = true;
+  }
+
   addReport(r: Report): void {
     this.newReports.push(r);
     this.allReports.push(r);

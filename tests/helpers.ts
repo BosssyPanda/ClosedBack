@@ -38,6 +38,11 @@ export class TruthLog {
       this.history.get(t)!.push([tick, owner]);
     };
   }
+  /** Did this player take tile t during the given tick? */
+  claimedAt(t: number, tick: number, owner: number): boolean {
+    const h = this.history.get(t);
+    return !!h && h.some(([k, o]) => k === tick && o === owner);
+  }
   ownerAt(t: number, tick: number): number {
     const h = this.history.get(t);
     if (!h) return 0;

@@ -1,0 +1,349 @@
+import { describe, it, expect } from 'vitest';
+import { Game, Player } from '../src/game/game';
+import {
+  CROSSBOW_DEFENCE, GARRISON_DEFENCE, POST_DEFENCE, RESEARCH, SCOUT_LINGER_TICKS, SIGNAL_TOWER_SIGHT, TOWER_SIGHT, UNITS,
+  buildingCost,
+} from '../src/game/config';
+import { viewFor } from '../src/game/session';
+import type { UnitType } from '../src/game/protocol';
+import { at, map } from './helpers';
+
+const HUMAN = 1;
+const run = (g: Game, ticks: number) => { for (let i = 0; i < ticks; i++) g.step(); };
+
+/** A fresh solo match with our capital in central Gaul. */
+function solo(seed = 1, lat = 47, lon = 2): { g: Game; me: Player } {
+  const g = new Game(map, { seed, human: true });
+  g.handle(HUMAN, { type: 'spawn', tile: at(lat, lon) });
+  return { g, me: g.players[HUMAN] };
+}
+
+/** Grows our land into the empty land around us, so there is room to build. */
+function grow(g: Game, me: Player): void {
+  g.handle(HUMAN, { type: 'attack', tile: borderTileOf(g, me, 'wild'), ratio: 0.5 });
+  run(g, 150);
+}
+
+/** A tile of ours deep inside our land. */
+function inner(g: Game, me: Player, avoid: number[] = []): number {
+  let best = -1, bestD = Infinity;
+  for (let t = 0; t < map.size; t++) {
+    if (g.owner[t] !== me.id || avoid.some((a) => map.dist(a, t) < 5)) continue;
+    const d = map.dist(t, me.capital);
+    if (d >= 6 && d < bestD) { bestD = d; best = t; }
+  }
+  return best;
+}
+
+/** A neighbour's tile touching our land, or -1. */
+function borderTileOf(g: Game, me: Player, kind: Player['kind'] | 'wild'): number {
+  for (let t = 0; t < map.size; t++) {
+    if (g.owner[t] !== me.id) continue;
+    let hit = -1;
+    map.forNeighbors(t, (n) => {
+      const o = g.owner[n];
+      if (o === me.id || hit >= 0) return;
+      if (kind === 'wild' ? o === 0 : o !== 0 && g.players[o].kind === kind) hit = n;
+    });
+    if (hit >= 0) return hit;
+  }
+  return -1;
+}
+
+describe('early game', () => {
+  it('a new player can afford a city in 15 s and attack well within 60 s', () => {
+    const { g, me } = solo(4);
+    expect(me.troops).toBeGreaterThanOrEqual(8000);
+    run(g, 150);
+    expect(me.gold).toBeGreaterThanOrEqual(buildingCost('city', me.counts.city));
+
+    // At 15 s: half the army settles empty land.
+    const before = me.tiles;
+    g.handle(HUMAN, { type: 'attack', tile: borderTileOf(g, me, 'wild'), ratio: 0.5 });
+    run(g, 300);
+    expect(me.tiles - before).toBeGreaterThan(250);
+
+    // By 60 s the army has regrown enough for a real attack on a tribe next door.
+    run(g, 150);
+    expect(g.tick).toBeLessThanOrEqual(610);
+    expect(me.troops).toBeGreaterThan(9000);
+    let tribeTile = borderTileOf(g, me, 'tribe');
+    for (let i = 0; tribeTile < 0 && i < 6; i++) {
+      g.handle(HUMAN, { type: 'attack', tile: borderTileOf(g, me, 'wild'), ratio: 0.4 });
+      run(g, 100);
+      tribeTile = borderTileOf(g, me, 'tribe');
+    }
+    expect(tribeTile).toBeGreaterThanOrEqual(0);
+    const tribe = g.players[g.owner[tribeTile]];
+    const tribeTiles = tribe.tiles;
+    g.handle(HUMAN, { type: 'attack', tile: tribeTile, ratio: 0.5 });
+    run(g, 200);
+    // Tribes fold quickly: half our army takes most of a small tribe.
+    expect(tribe.tiles).toBeLessThan(tribeTiles * 0.5);
+  });
+});
+
+describe('troop types', () => {
+  it('cavalry needs stables, costs gold and marches faster than infantry', () => {
+    const results: Record<string, number> = {};
+    for (const unit of ['infantry', 'cavalry'] as UnitType[]) {
+      const { g, me } = solo(7);
+      grow(g, me);
+      run(g, 300);
+      const target = borderTileOf(g, me, 'wild');
+      if (unit === 'cavalry') {
+        g.handle(HUMAN, { type: 'attack', tile: target, ratio: 0.3, unit });
+        expect(g.attacksBy(HUMAN).length).toBe(0); // no stables yet
+        me.gold = 5000;
+        g.handle(HUMAN, { type: 'build', tile: inner(g, me), building: 'stables' });
+        expect(me.counts.stables).toBe(1);
+        g.handle(HUMAN, { type: 'build', tile: inner(g, me), building: 'stables' });
+        expect(me.counts.stables).toBe(1); // one is enough
+      }
+      me.gold = 5000;
+      const troops = Math.floor(me.troops * 0.3);
+      g.handle(HUMAN, { type: 'attack', tile: target, ratio: 0.3, unit });
+      expect(g.attacksBy(HUMAN)[0].unit).toBe(unit);
+      expect(5000 - me.gold).toBeCloseTo((troops / 1000) * UNITS[unit].goldPer1000, 0);
+      const start = me.tiles;
+      run(g, 30);
+      results[unit] = me.tiles - start;
+    }
+    expect(results.cavalry).toBeGreaterThan(results.infantry * 1.5);
+  });
+
+  it('garrisons make land harder to take; siege ignores most of it, cavalry suffers', () => {
+    const { g, me } = solo(2);
+    grow(g, me);
+    me.gold = 1e5;
+    const spot = inner(g, me);
+    g.handle(HUMAN, { type: 'build', tile: spot, building: 'garrison' });
+    expect(me.counts.garrison).toBe(1);
+    const enemy = g.players.find((p) => p && p.kind === 'country')!;
+    const near = (u: UnitType) => g.defenceAt(spot, HUMAN, u, enemy).mult;
+    expect(near('infantry')).toBeCloseTo(GARRISON_DEFENCE, 5);
+    expect(near('siege')).toBeLessThan(1.25);
+    expect(near('cavalry')).toBeGreaterThan(GARRISON_DEFENCE);
+    // Stone walls make it stronger still.
+    me.done.add('walls');
+    expect(near('infantry')).toBeGreaterThan(GARRISON_DEFENCE);
+  });
+
+  it('archer posts guard a border, take the blows, and can be recalled', () => {
+    const { g, me } = solo(3);
+    grow(g, me);
+    const spot = inner(g, me);
+    const troops = me.troops;
+    g.handle(HUMAN, { type: 'post', tile: spot, ratio: 0.25 });
+    expect(g.postsOf(HUMAN).length).toBe(1);
+    const post = g.postsOf(HUMAN)[0];
+    expect(post.troops).toBe(Math.floor(troops * 0.25));
+    expect(me.troops).toBeCloseTo(troops - post.troops, 0);
+    const enemy = g.players.find((p) => p && p.kind === 'country')!;
+    expect(g.defenceAt(spot, HUMAN, 'infantry', enemy).mult).toBeCloseTo(POST_DEFENCE, 5);
+    expect(g.defenceAt(spot, HUMAN, 'infantry', enemy).post).toBe(post);
+    // Archers cannot be posted on someone else's land.
+    g.handle(HUMAN, { type: 'post', tile: borderTileOf(g, me, 'wild'), ratio: 0.2 });
+    expect(g.postsOf(HUMAN).length).toBe(1);
+    // Recall brings every archer home.
+    const t0 = me.troops;
+    g.handle(HUMAN, { type: 'recall', post: post.id });
+    expect(g.postsOf(HUMAN).length).toBe(0);
+    expect(me.troops).toBeCloseTo(t0 + post.troops, 0);
+    // A post whose spot is taken is lost.
+    g.handle(HUMAN, { type: 'post', tile: spot, ratio: 0.25 });
+    g.claimTile(spot, enemy.id);
+    expect(g.postsOf(HUMAN).length).toBe(0);
+  });
+
+  it('scouts show the land around them live, then go home', () => {
+    const { g } = solo(5);
+    run(g, 10);
+    const far = at(47, 9); // the Alps, well outside our sight
+    const k = g.knowledge.get(HUMAN)!;
+    expect(k.live[far]).toBe(0);
+    g.handle(HUMAN, { type: 'scout', tile: far });
+    expect(g.scoutsOf(HUMAN).length).toBe(1);
+    let saw = false;
+    for (let i = 0; i < 400 && g.scoutsOf(HUMAN).length; i++) {
+      g.step();
+      if (k.live[far]) saw = true;
+    }
+    expect(saw).toBe(true);
+    run(g, SCOUT_LINGER_TICKS + 10);
+    expect(g.scoutsOf(HUMAN).length).toBe(0);
+    expect(k.live[far]).toBe(0);
+    // The screen is told where our scouts are.
+    g.handle(HUMAN, { type: 'scout', tile: far });
+    g.step();
+    expect(viewFor(g, HUMAN).me.scouts.length).toBe(1);
+  });
+
+  it('enemy garrisons catch scouts', () => {
+    const { g } = solo(5);
+    run(g, 10);
+    const rome = g.players.find((p) => p && p.name === 'Rome')!;
+    rome.gold = 1e5;
+    let spot = -1;
+    map.forRadius(rome.capital, 4, (t) => { if (spot < 0 && g.owner[t] === rome.id && map.dist(t, rome.capital) >= 4) spot = t; });
+    g.handle(rome.id, { type: 'build', tile: spot, building: 'garrison' });
+    expect(rome.counts.garrison).toBe(1);
+    g.handle(HUMAN, { type: 'scout', tile: spot });
+    run(g, 600);
+    expect(g.scoutsOf(HUMAN).length).toBe(0);
+    expect(g.knowledge.get(HUMAN)!.allReports.some((r) => r.text.includes('scouts were caught'))).toBe(true);
+  });
+});
+
+describe('research', () => {
+  it('gold buys the medieval era after a wait, with stronger troops and signal towers', () => {
+    const { g, me } = solo(6);
+    grow(g, me);
+    me.gold = 1e5;
+    g.handle(HUMAN, { type: 'research', item: 'castles' });
+    expect(me.research).toBeNull(); // medieval upgrades need the medieval era
+    g.handle(HUMAN, { type: 'research', item: 'medieval' });
+    expect(me.research?.item).toBe('medieval');
+    expect(1e5 - me.gold).toBe(RESEARCH.medieval.gold);
+    g.handle(HUMAN, { type: 'research', item: 'iron' });
+    expect(me.research?.item).toBe('medieval'); // one at a time
+    g.handle(HUMAN, { type: 'build', tile: inner(g, me), building: 'tower' });
+    const k = g.knowledge.get(HUMAN)!;
+    expect(k.sightSources.find((s) => s.radius === TOWER_SIGHT)).toBeDefined();
+    run(g, RESEARCH.medieval.seconds * 10 - 5);
+    expect(me.era).toBe(0);
+    const v = viewFor(g, HUMAN);
+    expect(v.me.research?.progress).toBeGreaterThan(0.9);
+    run(g, 10);
+    expect(me.era).toBe(1);
+    expect(g.unitName(me, 'cavalry')).toBe('Knights');
+    expect(k.sightSources.find((s) => s.radius === SIGNAL_TOWER_SIGHT)).toBeDefined();
+    expect(viewFor(g, HUMAN).me.era).toBe(1);
+    // Medieval archer posts hold harder.
+    g.handle(HUMAN, { type: 'post', tile: inner(g, me), ratio: 0.2 });
+    const enemy = g.players.find((p) => p && p.kind === 'country')!;
+    expect(g.defenceAt(g.postsOf(HUMAN)[0].tile, HUMAN, 'infantry', enemy).mult).toBeCloseTo(CROSSBOW_DEFENCE, 5);
+    // Now medieval upgrades are open.
+    g.handle(HUMAN, { type: 'research', item: 'castles' });
+    expect(me.research?.item).toBe('castles');
+  });
+
+  it('horse relays make riders faster', () => {
+    const travel = (relays: boolean) => {
+      const { g, me } = solo(8);
+      if (relays) me.done.add('relays');
+      run(g, 5);
+      const rome = g.players.find((p) => p && p.name === 'Rome')!;
+      // An outpost of ours far from the capital, out of sight, that Rome quietly takes.
+      let far = -1;
+      for (let t = 0; t < map.size && far < 0; t++) {
+        if (map.isLand(t) && g.owner[t] === 0 && Math.abs(map.dist(t, me.capital) - 45) < 1) far = t;
+      }
+      g.claimTile(far, HUMAN);
+      g.step();
+      g.claimTile(far, rome.id);
+      for (let i = 0; i < 100 && !g.riders.some((x) => x.owner === HUMAN); i++) g.step();
+      const r = g.riders.find((x) => x.owner === HUMAN)!;
+      return r.arriveTick - r.departTick;
+    };
+    expect(travel(true)).toBeLessThan(travel(false) * 0.75);
+  });
+});
+
+describe('generals', () => {
+  it('each country has its famous general, announced at the start', () => {
+    const { g } = solo(9);
+    const byName = Object.fromEntries(g.players.filter((p) => p && p.kind === 'country').map((p) => [p.name, p.general?.name]));
+    expect(byName).toEqual({ Rome: 'Julius Caesar', Macedon: 'Alexander the Great', Britannia: 'Richard the Lionheart' });
+    expect(g.playerInfo().find((p) => p.name === 'Rome')?.general).toBe('Julius Caesar');
+    g.step();
+    const news = g.knowledge.get(HUMAN)!.allReports.map((r) => r.text).join(' ');
+    expect(news).toContain('Alexander the Great (Macedon)');
+    expect(g.playerInfo().find((p) => p.name === 'Macedon')?.tactic).toContain('Hammer and anvil');
+  });
+
+  it('generals play their style: Caesar garrisons, Alexander rides, everyone researches', () => {
+    const g = new Game(map, { seed: 12, human: false });
+    const used = new Map<string, Set<UnitType>>();
+    const orig = g.startAttack.bind(g);
+    g.startAttack = (id, tile, ratio, unit = 'infantry') => {
+      const p = g.players[id];
+      if (p.kind === 'country') {
+        if (!used.has(p.name)) used.set(p.name, new Set());
+        used.get(p.name)!.add(unit);
+      }
+      orig(id, tile, ratio, unit);
+    };
+    run(g, 6000); // 10 minutes
+    const by = (name: string) => g.players.find((p) => p && p.name === name)!;
+    const rome = by('Rome'), mac = by('Macedon'), brit = by('Britannia');
+    if (rome.alive) expect(rome.counts.garrison + rome.done.size).toBeGreaterThan(0);
+    if (mac.alive) expect(used.get('Macedon')?.has('cavalry')).toBe(true);
+    const alive = [rome, mac, brit].filter((p) => p.alive);
+    expect(alive.length).toBeGreaterThan(0);
+    expect(alive.some((p) => p.done.size > 0)).toBe(true);
+  }, 60000);
+});
+
+describe('spearhead marches', () => {
+  it('an attack drives a column toward the spot it was sent to', () => {
+    const { g, me } = solo(10);
+    run(g, 5);
+    // Send a march at empty land far to the east of our capital.
+    const cx = map.x(me.capital), cy = map.y(me.capital);
+    let target = -1;
+    for (let dx = 40; dx > 10 && target < 0; dx--) {
+      const t = map.tile(cx + dx, cy);
+      if (map.isLand(t) && g.owner[t] === 0) target = t;
+    }
+    const border = borderTileOf(g, me, 'wild');
+    g.handle(HUMAN, { type: 'attack', tile: target, ratio: 0.5 });
+    expect(border).toBeGreaterThanOrEqual(0);
+    const a = g.attacksBy(HUMAN)[0];
+    const startD = map.dist(me.capital, target);
+    run(g, 40);
+    // The head of the march has covered most of the way, far more than the march widened.
+    expect(a.tip).toBeGreaterThanOrEqual(0);
+    expect(map.dist(a.tip, target)).toBeLessThan(startD * 0.6);
+    const view = viewFor(g, HUMAN);
+    expect(view.me.attacks[0].tip).toBe(a.tip);
+  });
+});
+
+describe('intents from the network', () => {
+  it('bad troop types, buildings, research and tiles are ignored without breaking the game', () => {
+    const { g } = solo(11);
+    run(g, 5);
+    const bad = [
+      { type: 'attack', tile: 5, ratio: 0.5, unit: 'dragons' },
+      { type: 'attack', tile: -3, ratio: 0.5 },
+      { type: 'attack', tile: 1.5, ratio: 0.5 },
+      { type: 'attack', tile: 100, ratio: NaN },
+      { type: 'build', tile: 100, building: 'castle' },
+      { type: 'build', tile: 100, building: 'constructor' },
+      { type: 'research', item: 'gunpowder' },
+      { type: 'research', item: 'toString' },
+      { type: 'scout', tile: 1e12 },
+      { type: 'post', tile: 100, ratio: Infinity },
+      { type: 'recall', post: 999 },
+    ];
+    for (const intent of bad) expect(() => g.handle(HUMAN, intent as never)).not.toThrow();
+    expect(() => run(g, 20)).not.toThrow();
+    expect(g.attacksBy(HUMAN).length).toBe(0);
+    expect(g.players[HUMAN].research).toBeNull();
+  });
+
+  it('countries leave a new player alone during the peace at the start', () => {
+    const g = new Game(map, { seed: 13, human: true });
+    // Start right next to Rome's border zone, the worst place to be.
+    g.handle(HUMAN, { type: 'spawn', tile: at(44.3, 11.0) });
+    const attacked = new Set<number>();
+    const orig = g.startAttack.bind(g);
+    g.startAttack = (id, tile, ratio, unit) => {
+      if (id !== HUMAN && g.owner[tile] === HUMAN && g.tick < 1200) attacked.add(id);
+      orig(id, tile, ratio, unit);
+    };
+    run(g, 1190);
+    expect([...attacked]).toEqual([]);
+  });
+});

@@ -1,5 +1,6 @@
 import { CUT_OFF, GameMap } from './game/map';
-import type { Report, ServerMessage } from './game/protocol';
+import type { BuildingType, Report, ResearchId, ServerMessage, UnitType } from './game/protocol';
+import { MIN_POST_TROOPS, RESEARCH, SCOUT_GOLD, UNITS } from './game/config';
 import { EUROPE } from './map';
 import { connectSolo, Connection } from './client/connection';
 import { Renderer } from './client/renderer';
@@ -18,7 +19,26 @@ const state = new ClientState(map, pal);
 let renderer: Renderer | undefined;
 let conn: Connection | null = null;
 let ratio = 0.5;
+let unit: UnitType = 'infantry';
 let bannerTimer = 0;
+
+const UNIT_ORDER: UnitType[] = ['infantry', 'archers', 'cavalry', 'siege', 'scouts'];
+const UNIT_KEYS: Record<string, UnitType> = { q: 'infantry', w: 'archers', e: 'cavalry', r: 'siege', t: 'scouts' };
+const UNIT_HELP: Record<UnitType, string> = {
+  infantry: 'The default. Cheap, steady, holds the land it takes.',
+  archers: 'Guard a border you choose: click our own land to post them. Enemies lose twice the troops there.',
+  cavalry: 'Fast on open ground, weak against garrisons and rough land. Costs gold. Needs stables.',
+  siege: 'Slow, but breaks garrisons and city walls. Costs gold. Needs a workshop.',
+  scouts: 'A small party that rides into the fog and shows the land around it live for a while.',
+};
+const BUILD_ORDER: BuildingType[] = ['city', 'tower', 'garrison', 'stables', 'workshop'];
+const BUILD_INFO: Record<BuildingType, { name: string; note: string }> = {
+  city: { name: 'City', note: 'More troops and gold' },
+  tower: { name: 'Watchtower', note: 'See this area live' },
+  garrison: { name: 'Garrison', note: 'Land nearby is hard to take' },
+  stables: { name: 'Stables', note: 'Train cavalry' },
+  workshop: { name: 'Workshop', note: 'Build siege engines' },
+};
 
 /** Puts the style's panel colours and legend swatches into CSS. */
 function applyStyle(): void {
@@ -65,7 +85,8 @@ async function boot(): Promise<void> {
       new Promise((r) => setTimeout(r, 2000)),
     ]),
   ]);
-  renderer = new Renderer($('map') as HTMLCanvasElement, state, pal, relief);
+  renderer = new Renderer($('map') as HTMLCanvasElement, $('overlay') as HTMLCanvasElement, state, pal, relief);
+  buildUnitButtons();
   sizeMinimap();
   requestAnimationFrame(frame);
   const go = $<HTMLButtonElement>('go');
@@ -82,6 +103,7 @@ async function start(): Promise<void> {
   conn.send({ type: 'start', seed: Math.floor(Math.random() * 1e9), speed: location.hash === '#fast' ? 5 : 1 });
   $('start').hidden = true;
   for (const id of ['topbar', 'cards', 'bottom', 'minibox', 'legend']) $(id).hidden = false;
+  renderUnits();
   showBanner('Click open land to found your capital. Stay clear of Rome, Macedon and Britannia.', 0, true);
 }
 
@@ -93,7 +115,7 @@ function onMessage(msg: ServerMessage): void {
   if (wasSpawn && state.phase === 'playing') {
     hideBanner();
     if (state.me && state.me.capital >= 0) renderer?.centerOn(state.me.capital);
-    if (renderer) renderer.cam.zoom = Math.max(renderer.cam.zoom, 3);
+    if (renderer) renderer.cam.zoom = Math.max(renderer.cam.zoom, 6);
   }
   if (msg.toast) showBanner(msg.toast, 3000);
   if (fresh.length) addReports(fresh);
@@ -116,8 +138,11 @@ function updateHud(): void {
   const sec = Math.floor(state.tick / 10);
   $('clock').textContent = `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`;
   $('marches').innerHTML = me.attacks
-    .map((a) => `<li>Marching into <b>${esc(a.target ? state.name(a.target) : 'empty land')}</b>: ${formatNumber(a.troops)} troops, ${a.taken} tiles taken</li>`)
+    .map((a) => `<li><span class="ico">${ICONS[a.unit]}</span> ${esc(unitName(a.unit))} marching into <b>${esc(a.target ? state.name(a.target) : 'empty land')}</b>: ${formatNumber(a.troops)} troops, ${a.taken} tiles taken</li>`)
     .join('');
+  renderUnits();
+  renderEra();
+  if (!$('research').hidden) renderResearch();
   $('pauselbl').textContent = state.paused ? 'Resume' : 'Pause';
   $('pause').querySelector('.ico')!.innerHTML = ICONS[state.paused ? 'play' : 'pause'];
   showRatio();
@@ -296,6 +321,98 @@ function showEnd(result: NonNullable<ClientState['result']>): void {
 $('keep').onclick = () => { conn?.send({ type: 'keepPlaying' }); $('end').hidden = true; };
 $('again').onclick = () => location.reload();
 
+// ------------------------------------------------------------------ troop types
+
+function unitName(u: UnitType): string {
+  return (state.me?.era ?? 0) >= 1 ? UNITS[u].medieval : UNITS[u].name;
+}
+
+function buildUnitButtons(): void {
+  const box = $('units');
+  box.innerHTML = '';
+  const keys = Object.fromEntries(Object.entries(UNIT_KEYS).map(([k, u]) => [u, k.toUpperCase()]));
+  for (const u of UNIT_ORDER) {
+    const b = document.createElement('button');
+    b.dataset.unit = u;
+    b.setAttribute('role', 'radio');
+    b.innerHTML = `<kbd>${keys[u]}</kbd><span class="ico">${ICONS[u]}</span><span class="nm"></span>`;
+    b.onclick = () => setUnit(u);
+    box.append(b);
+  }
+  renderUnits();
+}
+
+function renderUnits(): void {
+  const me = state.me;
+  for (const b of $('units').querySelectorAll<HTMLButtonElement>('button')) {
+    const u = b.dataset.unit as UnitType;
+    const ok = !me || me.units[u];
+    b.classList.toggle('on', u === unit);
+    b.classList.toggle('locked', !ok);
+    b.setAttribute('aria-checked', String(u === unit));
+    b.querySelector('.nm')!.textContent = unitName(u);
+    const needs = UNITS[u].needs;
+    b.title = `${unitName(u)}: ${UNIT_HELP[u]}${!ok && needs ? ` Build ${needs === 'stables' ? 'stables' : 'a workshop'} first.` : ''}`;
+  }
+}
+
+function setUnit(u: UnitType): void {
+  unit = u;
+  renderUnits();
+  const me = state.me;
+  if (me && !me.units[u]) showBanner(`${unitName(u)} need ${UNITS[u].needs === 'stables' ? 'stables' : 'a workshop'}. Click our land to build one.`, 3500);
+  else if (u === 'archers') showBanner('Archers guard our land: click near our border to post them.', 3000);
+  else if (u === 'scouts') showBanner(`Click anywhere to send scouts there (${SCOUT_GOLD} gold).`, 3000);
+}
+
+// ------------------------------------------------------------------ research
+
+function renderEra(): void {
+  const me = state.me;
+  if (!me) return;
+  $('eraname').textContent = me.era >= 1 ? 'Medieval era' : 'Ancient era';
+  const btn = $('erabtn');
+  btn.classList.toggle('busy', !!me.research);
+  $('eraprog').textContent = me.research ? `${RESEARCH[me.research.item].name} ${Math.floor(me.research.progress * 100)}%` : 'Research';
+}
+
+function renderResearch(): void {
+  const me = state.me;
+  if (!me) return;
+  const list = $('researchlist');
+  const row = (id: ResearchId): string => {
+    const r = RESEARCH[id];
+    const done = me.done.includes(id);
+    const busy = me.research?.item === id;
+    const locked = r.era > me.era;
+    let right: string;
+    if (done) right = '<span class="done">Known</span>';
+    else if (busy) right = `<span class="done">${Math.floor(me.research!.progress * 100)}%</span>`;
+    else right = `<button data-rs="${id}" ${locked || me.research || me.gold < r.gold ? 'disabled' : ''}><span class="ico">${ICONS.gold}</span>${formatNumber(r.gold)} · ${r.seconds} s</button>`;
+    const prog = busy ? `<div class="prog"><span style="width:${me.research!.progress * 100}%"></span></div>` : '';
+    return `<div class="rs ${id === 'medieval' ? 'era' : ''}"><b>${esc(id === 'medieval' ? 'Advance to the medieval era' : r.name)}</b>${right}<div class="txt">${esc(locked ? 'Needs the medieval era. ' + r.text : r.text)}</div>${prog}</div>`;
+  };
+  const ancient: ResearchId[] = ['iron', 'relays', 'walls'];
+  const medieval: ResearchId[] = ['castles', 'pigeons', 'longbows'];
+  const html = (me.era === 0 ? row('medieval') : '')
+    + '<div class="rsh">Ancient upgrades</div>' + ancient.map(row).join('')
+    + '<div class="rsh">Medieval upgrades</div>' + medieval.map(row).join('');
+  if (list.dataset.html !== html) {
+    list.innerHTML = html;
+    list.dataset.html = html;
+    list.querySelectorAll<HTMLButtonElement>('button[data-rs]').forEach((b) => {
+      b.onclick = () => conn?.send({ type: 'intent', intent: { type: 'research', item: b.dataset.rs as ResearchId } });
+    });
+  }
+}
+
+$('erabtn').onclick = () => {
+  const box = $('research');
+  box.hidden = !box.hidden;
+  $('erabtn').classList.toggle('on', !box.hidden);
+  if (!box.hidden) renderResearch();
+};
+
 // ------------------------------------------------------------------ menu
 
 function closeMenu(): void { $('menu').hidden = true; }
@@ -315,19 +432,41 @@ function openMenu(tile: number, sx: number, sy: number): void {
   const live = state.live[tile] === 1;
   const age = live ? 'seen live' : seen ? `news ${formatAge(state.ageSec(tile))} old` : 'never seen';
   let html: string;
+  const troops = Math.floor(me.troops * ratio);
   if (seen && o === state.you) {
+    const post = me.posts.find((p) => map.dist(p.tile, tile) <= 3);
+    const builds = BUILD_ORDER.map((b) => {
+      const cost = me.costs[b];
+      const have = me.counts[b];
+      const one = (b === 'stables' || b === 'workshop') && have > 0;
+      return `<button data-act="build" data-b="${b}" ${one || me.gold < cost ? 'disabled' : ''} title="${esc(BUILD_INFO[b].note)}">
+        <span class="top"><span class="ico">${ICONS[b]}</span>${BUILD_INFO[b].name}</span>
+        <span class="cost">${one ? 'Built' : `${formatNumber(cost)} gold`}</span></button>`;
+    }).join('');
     html = `<div class="head"><b>Our land near ${esc(town)}</b><span>${age}</span></div>
-      <button data-act="city" ${me.gold < me.cityCost ? 'disabled' : ''}><span class="ico">${ICONS.city}</span>Build city<span class="cost">${formatNumber(me.cityCost)} gold</span></button>
-      <div class="note">More troops and gold.</div>
-      <button data-act="tower" ${me.gold < me.towerCost ? 'disabled' : ''}><span class="ico">${ICONS.tower}</span>Build watchtower<span class="cost">${formatNumber(me.towerCost)} gold</span></button>
-      <div class="note">See this area live, so attacks here show at once.</div>`;
+      ${post
+        ? `<button data-act="recall"><span class="ico">${ICONS.recall}</span>Recall archers<span class="cost">${formatNumber(post.troops)} troops</span></button>`
+        : ''}
+      <button data-act="post" ${troops < MIN_POST_TROOPS && !post ? 'disabled' : ''}><span class="ico">${ICONS.archers}</span>${post ? 'Send more archers here' : `Post ${esc(unitName('archers').toLowerCase())} here`}<span class="cost">${formatNumber(troops)} troops (${Math.round(ratio * 100)}%)</span></button>
+      <div class="note">Enemies attacking near the post lose twice the troops.</div>
+      <div class="sect">Build</div>
+      <div class="row2">${builds}</div>`;
   } else {
     const who = !seen ? 'Unexplored land' : o === 0 ? 'Empty land' : state.name(o);
+    const p = o ? state.players.get(o) : undefined;
+    const general = p?.general ? `<div class="general"><b>Led by ${esc(p.general)}.</b> ${esc(p.tactic ?? '')}</div>` : '';
+    const marchUnit: UnitType = unit === 'archers' || unit === 'scouts' || !me.units[unit] ? 'infantry' : unit;
     const verb = !seen ? 'March into the unknown' : o === 0 ? 'Settle this land' : `Attack ${state.name(o)}`;
-    const troops = Math.floor(me.troops * ratio);
-    html = `<div class="head"><b>${esc(who)}</b><span>near ${esc(town)} · ${age}</span></div>
-      <button data-act="attack"><span class="ico">${ICONS.sword}</span>${esc(verb)}<span class="cost">${formatNumber(troops)} troops (${Math.round(ratio * 100)}%)</span></button>
-      <div class="note">Change how many troops march with the slider at the bottom.</div>`;
+    const gold = Math.ceil((troops / 1000) * UNITS[marchUnit].goldPer1000);
+    const scoutBtn = `<button data-act="scout" ${me.gold < SCOUT_GOLD ? 'disabled' : ''}><span class="ico">${ICONS.scouts}</span>Send ${esc(unitName('scouts').toLowerCase())} here<span class="cost">${SCOUT_GOLD} gold</span></button>`;
+    const attackBtn = `<button data-act="attack" data-u="${marchUnit}" ${gold > me.gold ? 'disabled' : ''}><span class="ico">${ICONS[marchUnit]}</span>${esc(verb)}<span class="cost">${formatNumber(troops)} ${esc(unitName(marchUnit).toLowerCase())}${gold ? ` · ${formatNumber(gold)} gold` : ''}</span></button>`;
+    const note = unit === 'archers'
+      ? 'Archers guard our own land; this march uses infantry.'
+      : !me.units[unit] ? `No ${unitName(unit).toLowerCase()} yet; this march uses infantry.`
+      : 'Change the troop type and size at the bottom.';
+    html = `<div class="head"><b>${esc(who)}</b><span>near ${esc(town)} · ${age}</span></div>${general}
+      ${unit === 'scouts' ? scoutBtn + attackBtn : attackBtn + scoutBtn}
+      <div class="note">${esc(note)}</div>`;
   }
   menu.innerHTML = html;
   menu.hidden = false;
@@ -338,8 +477,13 @@ function openMenu(tile: number, sx: number, sy: number): void {
   menu.querySelectorAll<HTMLButtonElement>('button[data-act]').forEach((b) => {
     b.onclick = () => {
       const act = b.dataset.act!;
-      if (act === 'attack') conn?.send({ type: 'intent', intent: { type: 'attack', tile, ratio } });
-      else conn?.send({ type: 'intent', intent: { type: 'build', tile, building: act as 'city' | 'tower' } });
+      if (act === 'attack') conn?.send({ type: 'intent', intent: { type: 'attack', tile, ratio, unit: b.dataset.u as UnitType } });
+      else if (act === 'scout') conn?.send({ type: 'intent', intent: { type: 'scout', tile } });
+      else if (act === 'post') conn?.send({ type: 'intent', intent: { type: 'post', tile, ratio } });
+      else if (act === 'recall') {
+        const post = state.me?.posts.find((p) => map.dist(p.tile, tile) <= 3);
+        if (post) conn?.send({ type: 'intent', intent: { type: 'recall', post: post.id } });
+      } else conn?.send({ type: 'intent', intent: { type: 'build', tile, building: b.dataset.b as BuildingType } });
       closeMenu();
     };
   });
@@ -402,6 +546,8 @@ window.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') closeMenu();
   if ((e.target as HTMLElement).tagName === 'INPUT') return;
   if (/^[0-9]$/.test(e.key)) setRatio(e.key === '0' ? 1 : Number(e.key) / 10);
+  const u = UNIT_KEYS[e.key.toLowerCase()];
+  if (u && !e.ctrlKey && !e.metaKey && !e.altKey) setUnit(u);
   if (e.key === ' ' && state.phase === 'playing') { e.preventDefault(); conn?.send({ type: 'pause', paused: !state.paused }); }
   if ((e.key === 'c' || e.key === 'C') && state.me && state.me.capital >= 0) renderer?.centerOn(state.me.capital);
   if (e.key === 'f' || e.key === 'F') renderer?.fit();
@@ -416,7 +562,8 @@ function updateTip(t: number, x: number, y: number): void {
   if (t < 0 || !map.isLand(t) || state.phase === 'spawn' || !$('menu').hidden) { tip.hidden = true; return; }
   const seen = state.time[t] >= 0;
   const o = state.owner[t];
-  const who = !seen ? 'Never seen' : o === 0 ? 'Empty land' : state.name(o);
+  const gen = o ? state.players.get(o)?.general : undefined;
+  const who = !seen ? 'Never seen' : o === 0 ? 'Empty land' : state.name(o) + (gen ? ` (${gen})` : '');
   const age = state.live[t] ? 'live' : seen ? `news ${formatAge(state.ageSec(t))} old` : '';
   tip.textContent = `${who}${age ? ' · ' + age : ''} · near ${map.nearestTown(t)}`;
   tip.hidden = false;

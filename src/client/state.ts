@@ -1,5 +1,5 @@
 import { GameMap } from '../game/map';
-import type { InitMessage, KnownBuilding, PlayerInfo, Report, RiderView, ViewMessage } from '../game/protocol';
+import type { InitMessage, KnownBuilding, PlayerInfo, Report, RiderView, SeenAttack, ViewMessage } from '../game/protocol';
 import { TICK_MS } from '../game/config';
 import type { Palette } from './palette';
 
@@ -21,6 +21,7 @@ export class ClientState {
   sightSources: { tile: number; radius: number }[] = [];
   buildings: KnownBuilding[] = [];
   riders: RiderView[] = [];
+  seen: SeenAttack[] = [];
   reports: Report[] = [];
   me: ViewMessage['me'] | null = null;
   tick = 0;
@@ -72,6 +73,7 @@ export class ClientState {
     }
     if (v.buildings) this.buildings = v.buildings;
     this.riders = v.riders;
+    this.seen = v.seen ?? [];
     this.me = v.me;
     if (v.tick !== this.tick) this.tickAt = performance.now();
     this.tick = v.tick;
