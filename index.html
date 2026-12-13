@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>ClosedBack news prototype</title>
+  <meta name="claude:search" content="A browser strategy game prototype on a historical atlas map of ancient Europe: soft country colours on a dark sea, curved country names, hill shading and mist over unseen land. You grow your realm against tribes and AI countries, but news of enemy attacks on your land arrives late, carried by riders, unless a watchtower sees it." />
+  <link rel="stylesheet" href="/src/style.css" />
+</head>
+<body>
+  <canvas id="map"></canvas>
+
+  <header id="topbar" hidden>
+    <div class="brand">ClosedBack</div>
+    <div class="stat troops" title="Troops you have now, out of the most your land can feed. Always live.">
+      <span class="ico" data-ico="troops"></span><b id="troops">0</b><span class="sub" id="troopcap"></span>
+      <span class="bar"><span id="troopbar"></span></span>
+    </div>
+    <div class="stat gold" title="Gold for buildings. Always live.">
+      <span class="ico" data-ico="gold"></span><b id="gold">0</b><span class="sub" id="goldrate"></span>
+    </div>
+    <div class="stat land" title="Share of the map you hold, as far as your news tells you. 80% wins.">
+      <span class="ico" data-ico="land"></span><b id="land">0%</b><span class="sub">of 80% to win</span>
+    </div>
+    <div class="spacer"></div>
+    <div class="stat clock" title="Match time"><span class="ico" data-ico="clock"></span><b id="clock">0:00</b></div>
+    <button id="newslog" class="barbtn" title="Every report so far"><span class="ico" data-ico="scroll"></span>News log</button>
+    <button id="pause" class="barbtn"><span class="ico" data-ico="pause"></span><span id="pauselbl">Pause</span></button>
+  </header>
+
+  <div id="cards" hidden></div>
+
+  <aside id="log" class="panel" hidden>
+    <h2>News log</h2>
+    <ol id="reports"></ol>
+  </aside>
+
+  <div id="bottom" hidden>
+    <ul id="marches"></ul>
+    <div id="controls" class="panel">
+      <span class="ico" data-ico="sword"></span>
+      <label for="ratio" class="lbl">Send</label>
+      <input id="ratio" type="range" min="1" max="100" step="1" value="50" title="How much of your army each march takes. Keys 1 to 9 and 0." />
+      <b id="ratioval">50%</b>
+      <span class="sub" id="ratiotroops"></span>
+    </div>
+  </div>
+
+  <div id="minibox" class="panel" hidden>
+    <canvas id="minimap"></canvas>
+  </div>
+
+  <div id="legend" class="panel" hidden>
+    <div><span class="sw live"></span>Bright: you see it live</div>
+    <div><span class="sw stale"></span>Pale: old news</div>
+    <div><span class="sw unknown"></span>Mist: never seen</div>
+    <div><span class="sw edge"></span>Gold edge: your realm</div>
+  </div>
+
+  <div id="banner" hidden></div>
+  <div id="menu" class="panel" hidden></div>
+  <div id="tip" hidden></div>
+
+  <div id="start" class="overlay">
+    <div class="card">
+      <div class="kicker">ClosedBack · news prototype</div>
+      <h1>News travels by horse</h1>
+      <p class="lead">Grow your realm across ancient Europe. You see your own marches as they happen, but you hear late what others do to you.</p>
+      <ul class="how">
+        <li><span class="ico" data-ico="star"></span>Click open land to found your capital.</li>
+        <li><span class="ico" data-ico="sword"></span>Click any land to march on it or build there. The slider sets how many troops go.</li>
+        <li><span class="ico" data-ico="rider"></span>Riders bring news from lands you cannot see. Watchtowers see live.</li>
+        <li><span class="ico" data-ico="land"></span>Hold 80% of the land to win.</li>
+      </ul>
+      <button id="go" disabled>Drawing the map…</button>
+      <p class="small">Milestone 1 test build for desktop browsers. Drag to move the map, scroll to zoom.</p>
+    </div>
+  </div>
+
+  <div id="end" class="overlay" hidden>
+    <div class="card">
+      <div class="kicker">ClosedBack</div>
+      <h1 id="endtitle"></h1>
+      <p class="lead" id="endtext"></p>
+      <div class="row">
+        <button id="keep" hidden>Keep playing</button>
+        <button id="again">New match</button>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>
