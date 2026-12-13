@@ -141,12 +141,13 @@ async function start(): Promise<void> {
 async function beginMatch(c: Connection, id: string): Promise<void> {
   await booted;
   if (id !== mapId) await prepareMap(id);
-  conn = c;
-  conn.onMessage(onMessage);
   $('start').hidden = true;
   for (const el of ['topbar', 'cards', 'bottom', 'minibox', 'legend']) $(el).hidden = false;
   renderUnits();
   showBanner(spawnHint(), 0, true);
+  // Last: a rejoin mid-match replays its queued messages right here, and they take the start hint away again.
+  conn = c;
+  conn.onMessage(onMessage);
 }
 
 function onMessage(msg: ServerMessage): void {
