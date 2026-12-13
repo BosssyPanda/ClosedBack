@@ -38,6 +38,10 @@ export class ClientState {
   /** Bumped whenever a view arrives, so the screen knows when to redraw markers. */
   version = 0;
   knownTiles = 0;
+  /** Known tiles per owner (our belief), for the leaderboard and who leads. */
+  ownerCount = new Int32Array(65536);
+  /** Rivals' troops as last seen live, and the tick they were seen. */
+  intel = new Map<number, { troops: number; tick: number }>();
 
   constructor(readonly map: GameMap, private pal: Palette) {
     this.owner = new Uint16Array(map.size);
@@ -87,6 +91,8 @@ export class ClientState {
       this.markRow((t / w) | 0);
       const was = this.owner[t];
       if (was === this.you) this.knownTiles--;
+      this.ownerCount[was]--;
+      this.ownerCount[v.owners[i]]++;
       this.owner[t] = v.owners[i];
       if (v.owners[i] === this.you) this.knownTiles++;
       this.time[t] = v.times[i];
@@ -107,6 +113,7 @@ export class ClientState {
       this.territoryDirty = true;
     }
     if (v.buildings) this.buildings = v.buildings;
+    if (v.intel) for (const e of v.intel) this.intel.set(e.id, { troops: e.troops, tick: e.tick });
     this.riders = v.riders;
     this.seen = v.seen ?? [];
     this.me = v.me;
