@@ -21,6 +21,9 @@ export const ICONS: Record<string, string> = {
   land: svg('<path d="M7.2 3.6h12.3l-3 4.2 3 4.2H7.2z"/>' + soft('M4.6 2h2.3v20H4.6z')),
   clock: svg(soft('M12 2.5a9.5 9.5 0 110 19 9.5 9.5 0 010-19z') + '<path d="M10.9 6h2.2v5.6l3.7 2.2-1.1 1.9-4.8-2.9z"/>'),
   pause: svg('<rect x="5.5" y="4" width="4.5" height="16" rx="1.2"/><rect x="14" y="4" width="4.5" height="16" rx="1.2"/>'),
+  // a speaker with sound waves, and the same speaker crossed out
+  sound: svg('<path d="M3.5 9h3.8L12 4.6v14.8L7.3 15H3.5a1 1 0 01-1-1v-4a1 1 0 011-1z"/><path d="M15.2 8.6a4.6 4.6 0 010 6.8M17.8 6a8.3 8.3 0 010 12" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/>'),
+  muted: svg('<path d="M3.5 9h3.8L12 4.6v14.8L7.3 15H3.5a1 1 0 01-1-1v-4a1 1 0 011-1z"/><path d="M15.5 9.2l5.6 5.6M21.1 9.2l-5.6 5.6" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/>'),
   play: svg('<path d="M7 4.2v15.6a.8.8 0 001.2.7l12.3-7.8a.8.8 0 000-1.4L8.2 3.5A.8.8 0 007 4.2z"/>'),
   star: svg('<path d="M12 1.8l3.1 6.6 7.2.9-5.3 5 1.4 7.1L12 17.9l-6.4 3.5L7 14.3l-5.3-5 7.2-.9z"/>'),
   sword: svg(SWORD),

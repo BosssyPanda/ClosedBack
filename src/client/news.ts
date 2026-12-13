@@ -28,6 +28,8 @@ export interface NewsHost {
   jumpTo(tile: number): void;
   /** Our own known land, in tiles, to judge what counts as heavy losses. */
   ownTiles(): number;
+  /** A card just came up (for a sound): urgent news, or important news on this topic. */
+  onCard?(tier: Tier, topic: Topic): void;
 }
 
 interface Entry {
@@ -251,6 +253,7 @@ export class NewsFeed {
 
   private showCard(e: Entry): void {
     this.lastCardAt = performance.now();
+    this.host.onCard?.(e.tier, e.topic);
     if (e.card) {
       this.fillCard(e);
       e.card.classList.remove('bump');

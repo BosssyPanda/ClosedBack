@@ -11,6 +11,7 @@ import { Renderer } from './client/renderer';
 import { ClientState, formatAge, formatNumber } from './client/state';
 import { ICONS } from './client/icons';
 import { Goals } from './client/goals';
+import { Sound } from './client/sound';
 import { STYLE as pal } from './client/palette';
 import type { Relief } from './client/basemap';
 import { frameBegin, frameEnd, perfFlags, timed } from './client/perf';
@@ -192,6 +193,19 @@ function onMessage(msg: ServerMessage): void {
 let matchShown = true;
 /** Teaching goals and alerts; made fresh for each match. */
 let goals: Goals | null = null;
+/** Music and sound effects; one mute button (M) silences both. */
+const sound = new Sound();
+let lastEra = 0;
+function showMute(muted: boolean): void {
+  const b = $('mute');
+  b.innerHTML = `<span class="ico">${muted ? ICONS.muted : ICONS.sound}</span>`;
+  b.classList.toggle('off', muted);
+  b.title = muted ? 'Sound is off. Click (or M) to turn music and effects on' : 'Music and effects on. Click (or M) to mute';
+}
+sound.onChange = showMute;
+$('mute').onclick = () => { sound.start(); sound.toggle(); };
+// Browsers let a page make sound only after a click, so the first click anywhere starts it.
+document.addEventListener('pointerdown', () => sound.start(), { once: true });
 
 function showMatch(): void {
   matchShown = true;
@@ -202,7 +216,10 @@ function showMatch(): void {
     openResearch: () => { if ($('research').hidden !== false) $('erabtn').click(); },
     troopsFull: () => showBanner('Your army is full and has stopped growing. Click land to send a march.', 3500),
   });
-  goals.onDone = (text) => showBanner(`Goal done: ${text}`, 2200);
+  goals.onDone = (text) => { showBanner(`Goal done: ${text}`, 2200); sound.play('goal'); };
+  showMute(sound.muted);
+  lastEra = 0;
+  sound.setEra(0);
   renderUnits();
   renderBuilds();
   showBanner(spawnHint(), 0, true);
@@ -220,7 +237,10 @@ function handleMessage(msg: ServerMessage): void {
     if (renderer) renderer.cam.zoom = Math.max(renderer.cam.zoom, 6);
   }
   if (msg.toast) showBanner(msg.toast, 3000);
-  if (fresh.length) addReports(fresh);
+  if (fresh.length) {
+    addReports(fresh);
+    if (fresh.some((r) => r.kind === 'self' && / met a /.test(r.text))) sound.play('clash');
+  }
   updateHud();
   if (msg.result) showEnd(msg.result);
 }
@@ -230,6 +250,11 @@ function handleMessage(msg: ServerMessage): void {
 function updateHud(): void {
   const me = state.me;
   if (!me) return;
+  if (me.era !== lastEra) {
+    if (me.era > lastEra) sound.play('era');
+    lastEra = me.era;
+    sound.setEra(me.era);
+  }
   $('troops').textContent = formatNumber(me.troops);
   $('troopcap').textContent = `/ ${formatNumber(me.cap)}`;
   $('troopgrow').textContent = me.alive ? `+${formatNumber(Math.round(troopGrowth(me.troops, me.cap, false)))}/s` : '';
@@ -436,6 +461,7 @@ function placeBuilding(tile: number, sx: number, sy: number): void {
   if (me.gold < me.costs[b]) { ping(sx, sy, `Needs ${formatNumber(me.costs[b])} gold`, true); armBuild(null); return; }
   conn?.send({ type: 'intent', intent: { type: 'build', tile, building: b } });
   ping(sx, sy, `${BUILD_INFO[b].name} going up · ${formatNumber(me.costs[b])} gold`);
+  sound.play('build');
   armBuild(null);
 }
 
@@ -467,6 +493,8 @@ function makeNews(): NewsFeed {
     },
     jumpTo,
     ownTiles: () => state.knownTiles,
+    // War drums for bad news about our land; an alarm horn when it is urgent.
+    onCard: (tier, topic) => { if (tier === 'urgent') sound.play('alarm'); else if (topic === 'attack') sound.play('drums'); },
   }, $('cards'), $<HTMLOListElement>('reports'), $('newsbadge'), () => !$('log').hidden);
 }
 
@@ -533,6 +561,7 @@ function showEnd(result: NonNullable<ClientState['result']>): void {
   const alive = !!state.me?.alive;
   const timeUp = result.reason === 'time';
   $('endtitle').textContent = result.youWon ? 'Victory' : timeUp && alive ? 'Time is up' : 'Defeat';
+  sound.play(result.youWon ? 'win' : 'lose');
   $('endtext').textContent = timeUp
     ? result.youWon
       ? 'Time is up and you hold the most land. You can keep playing or start again.'
@@ -629,7 +658,7 @@ function renderResearch(): void {
     list.innerHTML = html;
     list.dataset.html = html;
     list.querySelectorAll<HTMLButtonElement>('button[data-rs]').forEach((b) => {
-      b.onclick = () => conn?.send({ type: 'intent', intent: { type: 'research', item: b.dataset.rs as ResearchId } });
+      b.onclick = () => { conn?.send({ type: 'intent', intent: { type: 'research', item: b.dataset.rs as ResearchId } }); sound.play('research'); };
     });
   }
 }
@@ -716,6 +745,7 @@ function quickOrder(tile: number, sx: number, sy: number): void {
     const post = me.posts.find((p) => map.dist(p.tile, tile) <= 3);
     if (!post && troops < MIN_POST_TROOPS) { ping(sx, sy, `Archers need at least ${formatNumber(MIN_POST_TROOPS)} troops`, true); return; }
     conn?.send({ type: 'intent', intent: { type: 'post', tile, ratio } });
+    sound.play('click');
     ping(sx, sy, `${post ? 'More archers' : 'Archers'} take post · ${formatNumber(troops)} troops`);
     return;
   }
@@ -723,6 +753,7 @@ function quickOrder(tile: number, sx: number, sy: number): void {
   if (unit === 'scouts') {
     if (me.gold < SCOUT_GOLD) { ping(sx, sy, `Scouts cost ${SCOUT_GOLD} gold`, true); return; }
     conn?.send({ type: 'intent', intent: { type: 'scout', tile } });
+    sound.play('click');
     ping(sx, sy, `Scouts ride to ${name}`);
     return;
   }
@@ -735,12 +766,14 @@ function quickOrder(tile: number, sx: number, sy: number): void {
   // The order names the owner we saw; land never seen is a march into the unknown. Land across
   // the sea: the rules send the troops by ship from our nearest port.
   conn?.send({ type: 'intent', intent: { type: 'attack', tile, ratio, unit: marchUnit, ...(seen ? { expect: o } : {}) } });
+  sound.play(bySea ? 'sail' : 'march');
   const verb = bySea ? `Ship sails to ${name}` : !seen ? 'Into the unknown' : o === 0 ? 'Settling' : `Attacking ${name}`;
   ping(sx, sy, `${verb} · ${formatNumber(troops)} ${unitName(marchUnit).toLowerCase()}`);
 }
 
 /** A short note that rises from where the player clicked, so every order is answered at once. */
 function ping(x: number, y: number, text: string, bad = false): void {
+  if (bad) sound.play('bad');
   const el = document.createElement('div');
   el.className = bad ? 'ping bad' : 'ping';
   el.textContent = text;
@@ -826,6 +859,7 @@ function openMenu(tile: number, sx: number, sy: number, refresh = false): void {
     b.onclick = () => {
       const act = b.dataset.act!;
       // The order names the owner this menu showed; land never seen is a march into the unknown.
+      sound.play(act === 'attack' ? 'march' : act === 'sail' ? 'sail' : act === 'build' ? 'build' : 'click');
       if (act === 'attack') conn?.send({ type: 'intent', intent: { type: 'attack', tile, ratio, unit: b.dataset.u as UnitType, ...(seen ? { expect: o } : {}) } });
       else if (act === 'sail') conn?.send({ type: 'intent', intent: { type: 'sail', tile, ratio, unit: b.dataset.u as UnitType, ...(seen ? { expect: o } : {}) } });
       else if (act === 'scout') conn?.send({ type: 'intent', intent: { type: 'scout', tile } });
@@ -913,6 +947,7 @@ window.addEventListener('keydown', (e) => {
   if (bk && state.phase === 'playing' && !e.ctrlKey && !e.metaKey && !e.altKey) armBuild(placing === bk ? null : bk);
   if ((e.key === 'h' || e.key === 'H') && state.me && state.me.capital >= 0) renderer?.centerOn(state.me.capital);
   if (e.key === 'f' || e.key === 'F') renderer?.fit();
+  if ((e.key === 'm' || e.key === 'M') && !e.ctrlKey && !e.metaKey) { sound.start(); sound.toggle(); }
 });
 document.addEventListener('pointerdown', (e) => {
   const menu = $('menu');
