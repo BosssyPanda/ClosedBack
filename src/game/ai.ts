@@ -1,7 +1,7 @@
 import type { Attack, Game, Player } from './game';
 import type { Knowledge } from './knowledge';
 import type { BuildingType, ResearchId, UnitType } from './protocol';
-import { BUILDING_GAP, PEACE_SECONDS, RESEARCH, SCOUT_GOLD, TICKS_PER_SECOND } from './config';
+import { BUILDING_GAP, RESEARCH, SCOUT_GOLD, TICKS_PER_SECOND } from './config';
 import type { General } from './generals';
 
 /**
@@ -94,7 +94,7 @@ function survey(g: Game, p: Player, k: Knowledge): Survey {
 
 /** At the start, human players get a quiet time before the AI may attack them. */
 function inPeace(g: Game, id: number): boolean {
-  return g.tick < PEACE_SECONDS * TICKS_PER_SECOND && g.players[id]?.kind === 'human';
+  return g.inPeace() && g.players[id]?.kind === 'human';
 }
 
 export function thinkCountry(g: Game, p: Player, k: Knowledge): void {
@@ -259,9 +259,17 @@ function pickUnit(g: Game, p: Player, k: Knowledge, _gen: General, target: numbe
 function attack(g: Game, p: Player, k: Knowledge, gen: General, tile: number, send: number, unit?: UnitType): boolean {
   const target = k.owner[tile];
   const before = p.troops;
-  // Marches on each other meet in the field and the smaller one is destroyed. If they are marching
-  // on us, send enough to beat their march (we see it on our own land), or hold back and defend.
-  if (target) {
+  // Easier levels: a computer country never joins a pile-on. At most `warsOnPerson` countries march
+  // on one person at a time, unless that person is marching on us.
+  if (target && p.kind === 'country' && g.players[target]?.kind === 'human') {
+    const busy = new Set(g.marchesOn(target).filter((a) => a.attacker !== p.id && g.players[a.attacker].kind === 'country').map((a) => a.attacker));
+    const provoked = g.marchesOn(p.id).some((a) => a.attacker === target);
+    if (!provoked && busy.size >= g.level.warsOnPerson) return false;
+  }
+  // Marches on each other meet in the field and the smaller one is destroyed. On Hard (and for a
+  // person's seat run by the computer), a realm marched on sends enough to beat that march (it sees
+  // it on its own land), or holds back and defends.
+  if (target && (g.level.counter || p.kind === 'human')) {
     let incoming = 0, ours = 0;
     for (const a of g.marchesOn(p.id)) if (a.attacker === target) incoming += a.troops;
     for (const a of g.attacksBy(p.id)) if (a.target === target) ours += a.troops;
@@ -308,6 +316,10 @@ function fight(g: Game, p: Player, k: Knowledge, s: Survey, gen: General, mem: M
       let best = e.tiles[0], bestD = -1;
       for (const t of e.tiles) { const d = g.map.dist(t, plan.pin); if (d > bestD) { bestD = d; best = t; } }
       if (attack(g, p, k, gen, best, Math.min(0.6, send * 0.55), 'cavalry')) return;
+    } else {
+      // The pinned enemy already fell (small tribes do): the riders go on to the next land.
+      const next = [...s.enemies.values()].find((x) => x.tiles.length)?.tiles ?? s.wild;
+      if (next.length && attack(g, p, k, gen, g.rng.pick(next), Math.min(0.4, send * 0.55), 'cavalry')) return;
     }
   }
 
@@ -344,7 +356,7 @@ function fight(g: Game, p: Player, k: Knowledge, s: Survey, gen: General, mem: M
     if (running.some((a) => a.target === id)) continue;
     const tribe = g.players[id].kind === 'tribe';
     if (!tribe && ratio < boldness) continue;
-    if (tribe && ratio < 0.45) continue;
+    if (tribe && ratio < 0.3) continue;
     const seen = e.tiles.some((t) => k.live[t]);
     const odds = seen ? g.troopsOf(id) / Math.max(1, p.troops * send) : 1;
     const weak = odds < 0.6 ? 500 : odds < 1.2 ? 250 : odds > 2.5 ? -300 : 0;

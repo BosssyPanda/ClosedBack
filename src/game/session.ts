@@ -21,7 +21,7 @@ export class Session {
   receive(msg: ClientMessage): InitMessage | null {
     switch (msg.type) {
       case 'start': {
-        this.game = new Game(new GameMap(this.mapData), { seed: msg.seed, human: true });
+        this.game = new Game(new GameMap(this.mapData), { seed: msg.seed, human: true, difficulty: msg.difficulty });
         return { type: 'init', you: this.game.humanId, players: this.game.playerInfo(), playable: this.game.map.playableTiles };
       }
       case 'intent':
