@@ -372,6 +372,13 @@ canvas#map.placing { cursor: crosshair; }
 
 /* ---------------------------------------------------------------- map picker (start card) */
 #mappick { margin: 0 0 18px; }
+/* Easy / Normal / Hard under the map picker */
+#diffpick { margin: -6px 0 18px; }
+#diffpick .mappick-label { font: 600 12px var(--title-font); letter-spacing: 0.18em; text-transform: uppercase; color: var(--gold); margin-bottom: 8px; }
+#diffpick .seg { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+#diffpick .seg button { min-height: 36px; justify-content: center; font: 700 14px var(--body-font); }
+#diffpick .seg button.on { border-color: var(--gold); box-shadow: inset 0 0 0 1px var(--gold-line); background: var(--btn-hover); color: #f4ecd8; }
+#diffpick .blurb { margin: 6px 0 0; font-size: 13px; color: var(--sub); }
 #mappick .mappick-label { font: 600 12px var(--title-font); letter-spacing: 0.18em; text-transform: uppercase; color: var(--gold); margin-bottom: 8px; }
 #mappick .mappick-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 #mappick .mappick-item {

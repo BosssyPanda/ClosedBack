@@ -1,6 +1,6 @@
 import { CUT_OFF, GameMap, GROUND } from './game/map';
 import type { BuildingType, Report, ResearchId, ServerMessage, UnitType } from './game/protocol';
-import { BUILDING_GAP, MIN_POST_TROOPS, PEACE_SECONDS, RESEARCH, SCOUT_GOLD, UNITS, troopGrowth } from './game/config';
+import { BUILDING_GAP, DEFAULT_DIFFICULTY, DIFFICULTY, MIN_POST_TROOPS, RESEARCH, SCOUT_GOLD, UNITS, troopGrowth, type Difficulty } from './game/config';
 import { DEFAULT_MAP, loadMap } from './map';
 import { reliefUrl } from './map/relief';
 import { mountMapPicker } from './client/mappicker';
@@ -22,6 +22,16 @@ for (const el of document.querySelectorAll<HTMLElement>('[data-ico]')) el.innerH
 let map!: GameMap;
 let state!: ClientState;
 let mapId = DEFAULT_MAP;
+/** Computer countries' strength: picked on the start card (solo) or by the host (with friends). */
+const DIFF_BLURB: Record<Difficulty, string> = {
+  easy: 'Computer countries are small and slow to anger.',
+  normal: 'A fair fight; they won’t gang up on you.',
+  hard: 'Full-strength generals who answer every march.',
+};
+let difficulty: Difficulty = (() => {
+  const d = localStorage.getItem('cb-difficulty');
+  return d && Object.hasOwn(DIFFICULTY, d) ? (d as Difficulty) : DEFAULT_DIFFICULTY;
+})();
 let renderer: Renderer | undefined;
 let conn: Connection | null = null;
 let ratio = 0.2; // OpenFront's default share: small marches are how players expand
@@ -100,6 +110,7 @@ async function boot(): Promise<void> {
     go.disabled = false;
     go.textContent = 'Start a match';
   });
+  mountDifficulty();
   picker.setBusy(true);
   await prepareMap(mapId);
   picker.setBusy(false);
@@ -109,6 +120,23 @@ async function boot(): Promise<void> {
   go.disabled = false;
   go.textContent = 'Start a match';
   go.onclick = start;
+}
+
+/** Easy / Normal / Hard under the map picker; the choice is remembered for next time. */
+function mountDifficulty(): void {
+  const box = $('diffpick');
+  const draw = () => {
+    box.innerHTML = `<div class="mappick-label">Difficulty</div><div class="seg" role="radiogroup" aria-label="Difficulty">${(Object.keys(DIFFICULTY) as Difficulty[])
+      .map((d) => `<button type="button" role="radio" aria-checked="${d === difficulty}" class="${d === difficulty ? 'on' : ''}" data-d="${d}">${DIFFICULTY[d].name}</button>`).join('')}</div><p class="blurb">${DIFF_BLURB[difficulty]}</p>`;
+  };
+  box.onclick = (e) => {
+    const b = (e.target as HTMLElement).closest<HTMLElement>('[data-d]');
+    if (!b) return;
+    difficulty = b.dataset.d as Difficulty;
+    localStorage.setItem('cb-difficulty', difficulty);
+    draw();
+  };
+  draw();
 }
 
 /** Loads a map and builds the screen state and renderer for it. Call before a match starts on that map. */
@@ -137,7 +165,7 @@ async function start(): Promise<void> {
   const solo = await connectSolo();
   await beginMatch(solo, mapId);
   // #fast in the address runs the clock faster, for testing.
-  solo.send({ type: 'start', seed: Math.floor(Math.random() * 1e9), speed: location.hash === '#fast' ? 5 : 1, map: mapId });
+  solo.send({ type: 'start', seed: Math.floor(Math.random() * 1e9), speed: location.hash === '#fast' ? 5 : 1, map: mapId, difficulty });
 }
 
 /**
@@ -204,7 +232,7 @@ function updateHud(): void {
   $('riderlbl').textContent = riders === 1 ? 'rider on the road' : 'riders on the road';
   $('riderstat').classList.toggle('busy', riders > 0);
   // The first minutes are peace: countries leave you alone, and the top bar says how long is left (playtest #27).
-  const peace = state.phase === 'playing' ? PEACE_SECONDS - Math.floor(state.tick / 10) : 0;
+  const peace = state.phase === 'playing' ? DIFFICULTY[difficulty].peaceSeconds - Math.floor(state.tick / 10) : 0;
   $('peace').hidden = peace <= 0;
   if (peace > 0) $('peace').textContent = `Peace ${Math.floor(peace / 60)}:${String(peace % 60).padStart(2, '0')}`;
   const sec = Math.floor(state.tick / 10);
@@ -918,4 +946,4 @@ function esc(s: string): string {
 }
 
 const booted = boot();
-initLobby((c, id) => { void beginMatch(c, id); });
+initLobby((c, id, diff) => { difficulty = diff ?? DEFAULT_DIFFICULTY; void beginMatch(c, id); });
