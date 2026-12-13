@@ -667,7 +667,7 @@ function setUnit(u: UnitType): void {
   const me = state.me;
   if (me && !me.units[u]) showBanner(`${unitName(u)} need ${UNITS[u].needs === 'stables' ? 'stables' : 'a workshop'}. Click our land to build one.`, 3500);
   else if (u === 'archers') showBanner('Archers guard our land: click our land near the border to post them there.', 3000);
-  else if (u === 'scouts') showBanner(`Click anywhere to send scouts there (${SCOUT_GOLD} gold).`, 3000);
+  else if (u === 'scouts') showBanner(`Click anywhere to send scouts there (${formatNumber(SCOUT_GOLD)} gold).`, 3000);
 }
 
 // ------------------------------------------------------------------ research
@@ -804,7 +804,7 @@ function quickOrder(tile: number, sx: number, sy: number): void {
   }
   const name = !seen ? 'the unknown' : o === 0 ? 'empty land' : state.name(o).replace(/^The /, 'the ');
   if (unit === 'scouts') {
-    if (me.gold < SCOUT_GOLD) { ping(sx, sy, `Scouts cost ${SCOUT_GOLD} gold`, true); return; }
+    if (me.gold < SCOUT_GOLD) { ping(sx, sy, `Scouts cost ${formatNumber(SCOUT_GOLD)} gold`, true); return; }
     conn?.send({ type: 'intent', intent: { type: 'scout', tile } });
     sound.play('click');
     ping(sx, sy, `Scouts ride to ${name}`);
@@ -919,7 +919,7 @@ function openMenu(tile: number, sx: number, sy: number, refresh = false): void {
       centre,
       ring: [
         info, close,
-        { id: 'scout', icon: 'scouts', off: me.gold < SCOUT_GOLD, no: me.gold < SCOUT_GOLD, tip: `Send scouts here|They ride out, look around and report back.|${SCOUT_GOLD} gold${me.gold < SCOUT_GOLD ? ` · have ${formatNumber(me.gold)}` : ''}` },
+        { id: 'scout', icon: 'scouts', off: me.gold < SCOUT_GOLD, no: me.gold < SCOUT_GOLD, tip: `Send scouts here|They ride out, look around and report back.|${formatNumber(SCOUT_GOLD)} gold${me.gold < SCOUT_GOLD ? ` · have ${formatNumber(me.gold)}` : ''}` },
         { id: 'sail', icon: 'port', off: !!coastWhy || gold > me.gold, tip: `Sail here|${coastWhy || 'A ship takes the troops along the coast from our nearest port.'}${coastWhy ? '' : `|${goldLine}`}` },
       ],
     };
