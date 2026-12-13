@@ -48,6 +48,21 @@ built from **their own** knowledge only (`viewFor` in `src/game/session.ts`), so
 receives land or news its player isn't allowed to know. Settings: `PORT`, `STATIC_DIR`,
 `ALLOWED_ORIGINS`, `MAX_ROOMS`. `Dockerfile` builds a server image for any container host.
 
+### Putting it online (Railway free plan)
+
+The repository's `Dockerfile` is all Railway needs; it builds the game and the server and starts
+`node dist-server/index.js`, which listens on Railway's `PORT`.
+
+1. Sign up at railway.com with GitHub (the free plan needs no card).
+2. **New Project → Deploy from GitHub repo**, allow Railway's GitHub app for this repository, pick it.
+3. In the new service: **Settings → Source → Branch**: the branch to run (until the multiplayer PR is
+   merged: `claude/project-thread-qph6x6`). Every push to it redeploys.
+4. **Settings → Networking → Generate Domain** (target port 8787 if it asks).
+5. Optional: **Settings → Deploy → Healthcheck Path** `/healthz`.
+
+Open the generated `https://….up.railway.app` address: that page is the game, solo and multiplayer.
+The server sleeps after a few minutes with nobody connected and wakes on the next visit.
+
 ## How the news works
 
 | You learn about... | How | Delay |
