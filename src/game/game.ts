@@ -30,6 +30,12 @@ function largeBonus(ofTiles: number, depth: number): number {
   return 1 - depth / (1 + Math.exp(-LARGE_STEEPNESS * (Math.log(Math.max(1, ofTiles)) - Math.log(LARGE_MIDPOINT))));
 }
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
+/** Numbers in messages the OpenFront way: 950, 12.5K, 1.25M. */
+export function short(n: number): string {
+  const a = Math.abs(n);
+  const cut = (x: number) => (x >= 100 ? x.toFixed(0) : x >= 10 ? x.toFixed(1) : x.toFixed(2)).replace(/\.?0+$/, '');
+  return a >= 1e6 ? `${cut(n / 1e6)}M` : a >= 1e3 ? `${cut(n / 1e3)}K` : `${Math.ceil(n)}`;
+}
 const NO_BUILDINGS = (): Record<BuildingType, number> => ({ city: 0, tower: 0, garrison: 0, stables: 0, workshop: 0, port: 0 });
 
 export interface Player {
@@ -429,7 +435,7 @@ export class Game {
     const troops = Math.floor(p.troops * Math.min(1, Math.max(0.01, ratio)));
     if (troops < 1) { p.toast = 'Not enough troops.'; return; }
     const gold = this.unitGold(unit, troops);
-    if (p.gold < gold) { p.toast = `Not enough gold: ${this.unitName(p, unit).toLowerCase()} cost ${Math.ceil(gold)} gold for ${troops} troops.`; return; }
+    if (p.gold < gold) { p.toast = `Not enough gold: ${this.unitName(p, unit).toLowerCase()} cost ${short(gold)} gold for ${short(troops)} troops.`; return; }
 
     // Land across the sea: the troops go by ship from one of our ports (one click, as in OpenFront).
     if (p.kind === 'human' && !this.holdsLandOn(attackerId, tile)) {
@@ -662,7 +668,7 @@ export class Game {
     this.removeAttack(a);
     if (p.kind === 'human') {
       const where = a.target ? this.displayName(a.target, p.id) : 'empty land';
-      this.report(p.id, 'self', `Our march into ${where} near ${this.map.nearestTown(a.focus)} turned back. ${home} troops came home.`, a.focus, 0);
+      this.report(p.id, 'self', `Our march into ${where} near ${this.map.nearestTown(a.focus)} turned back. ${short(home)} troops came home.`, a.focus, 0);
     }
   }
 
@@ -675,7 +681,7 @@ export class Game {
     if (this.phase === 'spawn' || !p?.alive || !p.spawned) return;
     if (tile < 0 || tile >= this.map.size) return;
     if (this.scouts.filter((s) => s.owner === playerId).length >= MAX_SCOUTS) { p.toast = `Our ${MAX_SCOUTS} scout parties are all out.`; return; }
-    if (p.gold < SCOUT_GOLD) { p.toast = `Scouts cost ${SCOUT_GOLD} gold.`; return; }
+    if (p.gold < SCOUT_GOLD) { p.toast = `Scouts cost ${short(SCOUT_GOLD)} gold.`; return; }
     if (p.troops < SCOUT_TROOPS * 2) { p.toast = 'Not enough troops to spare for scouts.'; return; }
     // They set off from our land nearest the target.
     const tx = this.map.x(tile), ty = this.map.y(tile);
@@ -757,7 +763,7 @@ export class Game {
     if (p.done.has(item)) { p.toast = `We already know ${r.name}.`; return; }
     if (r.era > p.era) { p.toast = 'Reach the medieval era first.'; return; }
     if (r.after && this.tick < r.after * 60 * TICKS_PER_SECOND) { p.toast = `Our scholars are not ready yet: ${r.name} opens at minute ${r.after}.`; return; }
-    if (p.gold < r.gold) { p.toast = `Not enough gold (${r.gold} needed).`; return; }
+    if (p.gold < r.gold) { p.toast = `Not enough gold (${short(r.gold)} needed).`; return; }
     p.gold -= r.gold;
     p.research = { item, startTick: this.tick, endTick: this.tick + r.seconds * TICKS_PER_SECOND };
   }
@@ -795,7 +801,7 @@ export class Game {
     if (ONE_ONLY.includes(type) && p.counts[type] > 0) { p.toast = `We already have ${type === 'stables' ? 'stables' : 'a workshop'}. One is enough.`; return; }
     if (type === 'port' && !this.map.isCoast(tile)) { p.toast = 'Ports go on the coast, right next to the sea.'; return; }
     const cost = this.costs(p)[type];
-    if (p.gold < cost) { p.toast = `Not enough gold (${Math.ceil(cost)} needed).`; return; }
+    if (p.gold < cost) { p.toast = `Not enough gold (${short(cost)} needed).`; return; }
     for (const [t] of this.buildings) {
       if (this.map.dist(t, tile) < BUILDING_GAP) { p.toast = 'Too close to another building.'; return; }
     }
@@ -874,7 +880,7 @@ export class Game {
         if (p.kind !== 'human' || !p.alive) continue;
         const them = this.displayName(y.attacker, p.id), town = this.map.nearestTown(x.focus);
         const text = x.troops > 0
-          ? `Our army near ${town} met a march from ${them} and destroyed it. ${Math.round(x.troops)} troops march on.`
+          ? `Our army near ${town} met a march from ${them} and destroyed it. ${short(x.troops)} troops march on.`
           : `Our march near ${town} met a bigger army from ${them} and was destroyed.`;
         this.report(p.id, 'self', text, x.focus, 0);
       }
@@ -1221,7 +1227,7 @@ export class Game {
     const troops = Math.floor(p.troops * Math.min(1, Math.max(0.01, ratio)));
     if (troops < SHIP_MIN_TROOPS) { p.toast = `A ship needs at least ${SHIP_MIN_TROOPS} troops.`; return false; }
     const gold = this.unitGold(unit, troops);
-    if (p.gold < gold) { p.toast = `Not enough gold: ${this.unitName(p, unit).toLowerCase()} cost ${Math.ceil(gold)} gold for ${troops} troops.`; return false; }
+    if (p.gold < gold) { p.toast = `Not enough gold: ${this.unitName(p, unit).toLowerCase()} cost ${short(gold)} gold for ${short(troops)} troops.`; return false; }
     // Into the unknown (a person clicking land never seen): any coast that is not ours will do.
     const named = expect !== undefined;
     const route = seaRoute(this.map, ports, tile, LANDING_RADIUS, (t) => (named ? believed(t) === target : believed(t) !== attackerId));
@@ -1267,7 +1273,7 @@ export class Game {
     }
     const say = (text: string) => { if (p.kind === 'human') this.report(p.id, 'self', text, beach, 0); };
     const comeHome = (text: string) => { p.troops += s.troops; say(text); };
-    if (now === p.id) return comeHome(`Our ship reached our own coast near ${town}. ${Math.round(s.troops)} troops rejoined the army.`);
+    if (now === p.id) return comeHome(`Our ship reached our own coast near ${town}. ${short(s.troops)} troops rejoined the army.`);
     const def = now ? this.players[now] : null;
     const person = p.kind === 'human' && !p.aiControl;
     if (def && now !== s.target && def.kind !== 'tribe' && (person ? s.named : def.kind === 'human')) {
@@ -1279,7 +1285,7 @@ export class Game {
     const hold = this.fight(beach, p, def, s.troops, s.unit, 1);
     const cost = hold.loss * this.unitLoss(p, s.unit) * LANDING_LOSS;
     if (s.troops < cost) {
-      say(`Our landing near ${town} was thrown back into the sea. ${Math.round(s.troops)} troops were lost.`);
+      say(`Our landing near ${town} was thrown back into the sea. ${short(s.troops)} troops were lost.`);
       if (def && def.kind !== 'tribe') {
         const dk = this.knowledge.get(def.id);
         if (dk?.live[beach]) this.report(def.id, 'tower', `We threw back a landing by ${this.displayName(p.id, def.id)} near ${town}.`, beach, 0);
@@ -1298,7 +1304,7 @@ export class Game {
     this.fillFront(a, p, beach);
     if (a.heap.size === 0) return comeHome(`Our ship landed near ${town}. There was no more land to take there, so the troops rejoined the army.`);
     this.attacks.push(a);
-    say(`Our ship landed near ${town}. ${Math.round(s.troops)} troops march inland.`);
+    say(`Our ship landed near ${town}. ${short(s.troops)} troops march inland.`);
   }
 
   /** Where a ship is now, in tiles. */
