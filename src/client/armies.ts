@@ -43,10 +43,11 @@ export function figuresFor(troops: number): number {
 }
 
 /** Where the soldiers stand behind the banner bearer (walking right; x back, y down). */
-const SPOTS: [number, number][] = [[-8, -3], [-8, 4], [-15, 0], [-15, 7]];
+const SPOTS: [number, number][] = [[-10, -3], [-10, 5], [-19, 0], [-19, 8]];
 
 export function drawSquad(ctx: CanvasRenderingContext2D, sq: Squad, t: number): void {
   const n = figuresFor(sq.troops);
+  const wide = sq.unit === 'cavalry' || sq.unit === 'siege';
   ctx.save();
   ctx.translate(sq.x, sq.y);
   ctx.lineCap = 'round';
@@ -55,16 +56,16 @@ export function drawSquad(ctx: CanvasRenderingContext2D, sq: Squad, t: number): 
   // A soft shadow under the squad grounds it on the map.
   ctx.fillStyle = 'rgba(20,16,12,0.28)';
   ctx.beginPath();
-  ctx.ellipse(-6 * sq.dir, 3, 7 + (n - 1) * 3, 4.2, 0, 0, Math.PI * 2);
+  ctx.ellipse(-(n > 1 ? 9 : 1) * (wide ? 1.4 : 1) * SIZE * sq.dir, 3, (6 + (n > 1 ? 7 : 0) + (n > 3 ? 4 : 0)) * (wide ? 1.4 : 1) * SIZE, 4.2 * SIZE, 0, 0, Math.PI * 2);
   ctx.fill();
 
   ctx.save();
-  ctx.scale(sq.dir, 1);
+  ctx.scale(sq.dir * SIZE, SIZE);
   // Back rows first so the front ones overlap them.
   const order = SPOTS.slice(0, n - 1).map((p, i) => ({ p, i })).sort((a, b) => a.p[1] - b.p[1]);
   for (const { p, i } of order) {
     ctx.save();
-    ctx.translate(p[0], p[1]);
+    ctx.translate(p[0] * (wide ? 1.45 : 1), p[1]);
     figure(ctx, sq.unit, sq.col, t * 0.011 + sq.seed + i * 1.7);
     ctx.restore();
   }
@@ -73,12 +74,14 @@ export function drawSquad(ctx: CanvasRenderingContext2D, sq: Squad, t: number): 
   if (sq.burst >= 0) sparks(ctx, t, sq.seed + 3, 1 + 2 * (1 - sq.burst / BURST_MS));
   ctx.restore();
 
-  counter(ctx, -4 * sq.dir, 12, sq);
-  if (sq.fight) battle(ctx, 0, -44, sq, t);
+  counter(ctx, -5 * sq.dir, 14, sq);
+  if (sq.fight) battle(ctx, 4 * sq.dir, -34 * SIZE - 24, sq, t);
   ctx.restore();
 }
 
 export const BURST_MS = 800;
+/** Soldiers are drawn this much larger than their sketch below (which is in pixels at 1). */
+const SIZE = 1.3;
 
 /** One soldier with his feet at 0,0, facing right. */
 function figure(ctx: CanvasRenderingContext2D, unit: UnitType, col: string, phase: number): void {

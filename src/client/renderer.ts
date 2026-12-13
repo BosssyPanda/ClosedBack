@@ -688,7 +688,8 @@ export class Renderer {
         if (Math.abs(fx) > 1) m.dir = fx < 0 ? -1 : 1;
       } else if (Math.abs(m.x - ox) > 0.002) m.dir = m.x < ox ? -1 : 1;
       if (a.troops > m.max) m.max = a.troops;
-      if (a.troops < m.last * 0.8 && m.last - a.troops > 20) m.burstAt = now;
+      // A sudden heavy loss on someone's land (armies meeting, a fort) flashes sparks.
+      if (a.target && a.troops < m.last * 0.7 && m.last - a.troops > 50) m.burstAt = now;
       m.last = a.troops;
       const [x, y] = toS(m.x, m.y);
       if (x < -60 || y < -80 || x > W + 60 || y > H + 60) continue;
