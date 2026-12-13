@@ -881,22 +881,50 @@ export class Game {
       if (d > farD) { farD = d; far = t; }
     }
     if (best < 0 && far >= 0 && farD >= 3) best = far;
-    if (best < 0) {
-      const w = this.map.width;
-      let fd = -1;
-      for (let y = p.y0; y <= p.y1; y++) for (let x = p.x0; x <= p.x1; x++) {
-        const t = y * w + x;
-        if (this.owner[t] !== p.id) continue;
-        const d = this.map.dist(t, lost);
-        if (d > fd) { fd = d; best = t; }
-      }
-    }
+    if (best < 0) best = this.heartOf(p, lost);
     p.capital = best;
     p.sightDirty = true;
     if (best >= 0 && p.capitalMovedTick !== this.tick) {
       this.report(p.id, 'alarm', `Our capital has fallen! The court flees to ${this.map.nearestTown(best)}.`, lost, 0);
     }
     p.capitalMovedTick = this.tick;
+  }
+
+  /**
+   * The tile deepest inside a player's land (farthest from any border), so a new capital sits in the
+   * heart of the biggest piece, not on a far outpost. Ties go to the tile farthest from `away`.
+   */
+  private heartOf(p: Player, away: number): number {
+    const m = this.map, w = m.width;
+    const x0 = Math.max(0, p.x0), x1 = Math.min(w - 1, p.x1), y0 = Math.max(0, p.y0), y1 = Math.min(m.height - 1, p.y1);
+    const bw = x1 - x0 + 1, bh = y1 - y0 + 1;
+    if (bw <= 0 || bh <= 0) return -1;
+    const depth = new Int32Array(bw * bh);
+    const queue: number[] = [];
+    for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+      const t = y * w + x;
+      if (this.owner[t] !== p.id) continue;
+      let edge = false;
+      m.forNeighbors(t, (n) => { if (this.owner[n] !== p.id) edge = true; });
+      if (x === 0 || y === 0 || x === w - 1 || y === m.height - 1) edge = true;
+      if (edge) { depth[(y - y0) * bw + (x - x0)] = 1; queue.push(t); }
+    }
+    let best = -1, bestDepth = 0, bestAway = -1;
+    for (let i = 0; i < queue.length; i++) {
+      const t = queue[i];
+      const d = depth[(m.y(t) - y0) * bw + (m.x(t) - x0)];
+      const da = away >= 0 ? m.dist(t, away) : 0;
+      if (d > bestDepth || (d === bestDepth && da > bestAway)) { best = t; bestDepth = d; bestAway = da; }
+      m.forNeighbors(t, (n) => {
+        const nx = m.x(n), ny = m.y(n);
+        if (nx < x0 || nx > x1 || ny < y0 || ny > y1 || this.owner[n] !== p.id) return;
+        const j = (ny - y0) * bw + (nx - x0);
+        if (depth[j]) return;
+        depth[j] = d + 1;
+        queue.push(n);
+      });
+    }
+    return best;
   }
 
   // ---------------------------------------------------------------- knowledge and news
