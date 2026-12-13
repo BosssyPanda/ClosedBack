@@ -1,6 +1,6 @@
-import { CUT_OFF, GameMap } from './game/map';
+import { CUT_OFF, GameMap, GROUND } from './game/map';
 import type { BuildingType, Report, ResearchId, ServerMessage, UnitType } from './game/protocol';
-import { MIN_POST_TROOPS, RESEARCH, SCOUT_GOLD, UNITS } from './game/config';
+import { BUILDING_GAP, MIN_POST_TROOPS, PEACE_SECONDS, RESEARCH, SCOUT_GOLD, UNITS } from './game/config';
 import { DEFAULT_MAP, loadMap } from './map';
 import { reliefUrl } from './map/relief';
 import { mountMapPicker } from './client/mappicker';
@@ -11,6 +11,8 @@ import { ClientState, formatAge, formatNumber } from './client/state';
 import { ICONS } from './client/icons';
 import { STYLE as pal } from './client/palette';
 import type { Relief } from './client/basemap';
+import { frameBegin, frameEnd, perfFlags, timed } from './client/perf';
+import { NewsFeed, type Topic } from './client/news';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -128,6 +130,7 @@ function spawnHint(): string {
 
 async function start(): Promise<void> {
   $<HTMLButtonElement>('go').disabled = true;
+  $('go').textContent = map.width * map.height > 400_000 ? 'Preparing the world…' : 'Preparing the match…';
   const solo = await connectSolo();
   await beginMatch(solo, mapId);
   // #fast in the address runs the clock faster, for testing.
@@ -141,18 +144,30 @@ async function start(): Promise<void> {
 async function beginMatch(c: Connection, id: string): Promise<void> {
   await booted;
   if (id !== mapId) await prepareMap(id);
-  $('start').hidden = true;
-  for (const el of ['topbar', 'cards', 'bottom', 'minibox', 'legend']) $(el).hidden = false;
-  renderUnits();
-  showBanner(spawnHint(), 0, true);
+  matchShown = false;
   // Last: a rejoin mid-match replays its queued messages right here, and they take the start hint away again.
   conn = c;
   conn.onMessage(onMessage);
 }
 
 function onMessage(msg: ServerMessage): void {
+  timed('message', () => handleMessage(msg));
+}
+
+/** The match screen appears with the first view, so the start card says "Preparing…" until the rules are ready. */
+let matchShown = true;
+function showMatch(): void {
+  matchShown = true;
+  $('start').hidden = true;
+  for (const el of ['topbar', 'cards', 'bottom', 'minibox', 'legend']) $(el).hidden = false;
+  renderUnits();
+  showBanner(spawnHint(), 0, true);
+}
+
+function handleMessage(msg: ServerMessage): void {
   if (msg.type === 'init') { state.init(msg); return; }
   if (msg.type !== 'view') return;
+  if (!matchShown) showMatch();
   const wasSpawn = state.phase === 'spawn';
   const fresh = state.apply(msg);
   if (wasSpawn && state.phase === 'playing') {
@@ -178,6 +193,15 @@ function updateHud(): void {
   $('goldrate').textContent = `+${Math.round(me.goldRate)}/s`;
   const share = (state.knownTiles / state.playable) * 100;
   $('land').textContent = `${share.toFixed(share < 1 ? 2 : 1)}%`;
+  // Riders still on the road: news we know is coming but do not have yet.
+  const riders = state.riders.length;
+  $('riders').textContent = String(riders);
+  $('riderlbl').textContent = riders === 1 ? 'rider on the road' : 'riders on the road';
+  $('riderstat').classList.toggle('busy', riders > 0);
+  // The first minutes are peace: countries leave you alone, and the top bar says how long is left (playtest #27).
+  const peace = state.phase === 'playing' ? PEACE_SECONDS - Math.floor(state.tick / 10) : 0;
+  $('peace').hidden = peace <= 0;
+  if (peace > 0) $('peace').textContent = `Peace ${Math.floor(peace / 60)}:${String(peace % 60).padStart(2, '0')}`;
   const sec = Math.floor(state.tick / 10);
   const mmss = (s: number) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
   // On maps with a time limit the clock counts down; the biggest realm wins when it runs out.
@@ -192,6 +216,7 @@ function updateHud(): void {
   renderUnits();
   renderEra();
   if (!$('research').hidden) renderResearch();
+  refreshMenu();
   $('pauselbl').textContent = state.paused ? 'Resume' : 'Pause';
   $('pause').querySelector('.ico')!.innerHTML = ICONS[state.paused ? 'play' : 'pause'];
   showRatio();
@@ -204,123 +229,50 @@ function showRatio(): void {
   if (Number(input.value) !== Math.round(ratio * 100)) input.value = String(Math.round(ratio * 100));
 }
 
-const KIND_TITLE: Record<Report['kind'], string> = {
-  rider: 'A rider arrives', tower: 'Watchtower', self: 'Our march', alarm: 'Alarm', info: 'Scribe',
-};
-const KIND_ICON: Record<Report['kind'], string> = {
-  rider: 'rider', tower: 'tower', self: 'sword', alarm: 'alarm', info: 'star',
-};
-const CARD_MS = 12000;
-const MAX_CARDS = 4;
-
-/** One piece of news: shown as a card that slides in and out, and kept in the news log. */
-interface Entry { kind: Report['kind']; text: string; meta: string; tile: number; li: HTMLLIElement; card: HTMLElement | null; timer: number }
-/** Rider reports about the same enemy that arrive close together are shown as one entry. */
-interface Group { entry: Entry; attacker: number; tick: number; tiles: number; places: string[]; riders: number; minAge: number; maxAge: number }
-let lastGroup: Group | null = null;
-let lastAlarm = { text: '', tick: -1e9 };
-
-function clock(tick: number): string {
-  const sec = Math.floor(tick / 10);
-  return `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`;
-}
-
 function jumpTo(tile: number): void {
   if (tile < 0 || !renderer) return;
   renderer.centerOn(tile);
   renderer.flash = { tile, until: performance.now() + 1500 };
 }
 
-function fillCard(e: Entry): void {
-  if (!e.card) return;
-  e.card.innerHTML = `<span class="tile"><span class="ico">${ICONS[KIND_ICON[e.kind]]}</span></span><div><div class="title">${KIND_TITLE[e.kind]}</div><div class="txt"></div><div class="meta"></div></div>`;
-  e.card.querySelector('.txt')!.textContent = e.text;
-  e.card.querySelector('.meta')!.textContent = e.meta;
-}
-
-function fillLog(e: Entry): void {
-  e.li.innerHTML = `<span class="ico">${ICONS[KIND_ICON[e.kind]]}</span><div><div class="txt"></div><div class="meta"></div></div>`;
-  e.li.querySelector('.txt')!.textContent = e.text;
-  e.li.querySelector('.meta')!.textContent = e.meta;
-}
-
-function dropCard(e: Entry): void {
-  const card = e.card;
-  if (!card) return;
-  e.card = null;
-  clearTimeout(e.timer);
-  card.classList.add('leaving');
-  setTimeout(() => card.remove(), 450);
-}
-
-/** Shows (or refreshes) the entry's card at the top of the stack. */
-function showCard(e: Entry, refresh: boolean): void {
-  const box = $('cards');
-  if (e.card && refresh) {
-    fillCard(e);
-    e.card.classList.remove('bump');
-    void e.card.offsetWidth;
-    e.card.classList.add('bump');
-  } else {
-    e.card = document.createElement('div');
-    e.card.className = `news ${e.kind}`;
-    e.card.onclick = () => jumpTo(e.tile);
-    fillCard(e);
-    box.prepend(e.card);
-    const live = [...box.children].filter((c) => !c.classList.contains('leaving'));
-    for (const old of live.slice(MAX_CARDS)) {
-      old.classList.add('leaving');
-      setTimeout(() => old.remove(), 450);
-    }
-  }
-  clearTimeout(e.timer);
-  e.timer = window.setTimeout(() => dropCard(e), CARD_MS);
+/** The news cards and log; rebuilt for each match. */
+let news: NewsFeed | null = null;
+function makeNews(): NewsFeed {
+  $('reports').innerHTML = '';
+  $('cards').innerHTML = '';
+  return new NewsFeed({
+    name: (id) => state.name(id),
+    nearCapital: (tile) => {
+      const me = state.me;
+      if (!me || me.capital < 0 || tile < 0) return false;
+      const src = state.sightSources.find((s) => s.tile === me.capital);
+      return map.dist(tile, me.capital) <= (src?.radius ?? 20);
+    },
+    jumpTo,
+    ownTiles: () => state.knownTiles,
+  }, $('cards'), $<HTMLOListElement>('reports'), $('newsbadge'), () => !$('log').hidden);
 }
 
 function addReports(list: Report[]): void {
-  const ol = $('reports');
-  for (const r of list) {
-    if (r.kind === 'tower' || r.kind === 'alarm') {
-      if (r.text === lastAlarm.text && r.tick - lastAlarm.tick < 100) continue;
-      lastAlarm = { text: r.text, tick: r.tick };
-    }
-    if (r.kind === 'rider' && r.attacker !== undefined && lastGroup && lastGroup.attacker === r.attacker
-      && r.tick - lastGroup.tick < 60 && ol.firstChild === lastGroup.entry.li) {
-      const g = lastGroup;
-      g.tick = r.tick;
-      g.tiles += r.tiles ?? 0;
-      if (r.place && !g.places.includes(r.place)) g.places.push(r.place);
-      g.riders++;
-      g.minAge = Math.min(g.minAge, r.ageSec);
-      g.maxAge = Math.max(g.maxAge, r.ageSec);
-      const who = state.name(g.attacker);
-      const places = g.places.length > 3 ? `${g.places.slice(0, 3).join(', ')} and elsewhere` : g.places.join(', ').replace(/, ([^,]*)$/, ' and $1');
-      const ages = Math.round(g.minAge) === Math.round(g.maxAge) ? `${Math.round(g.minAge)}` : `${Math.round(g.minAge)}–${Math.round(g.maxAge)}`;
-      g.entry.text = `${who} took ${g.tiles} tiles of our land near ${places}.`;
-      g.entry.meta = `${g.riders} riders · news ${ages} s old · arrived ${clock(r.tick)}`;
-      fillLog(g.entry);
-      showCard(g.entry, true);
-      continue;
-    }
-    const age = r.ageSec > 0 ? `news ${formatAge(Math.round(r.ageSec))} old` : 'live';
-    const li = document.createElement('li');
-    li.className = r.kind;
-    const entry: Entry = { kind: r.kind, text: r.text, meta: `${age} · arrived ${clock(r.tick)}`, tile: r.tile, li, card: null, timer: 0 };
-    fillLog(entry);
-    li.onclick = () => jumpTo(r.tile);
-    ol.prepend(li);
-    showCard(entry, false);
-    lastGroup = r.kind === 'rider' && r.attacker !== undefined
-      ? { entry, attacker: r.attacker, tick: r.tick, tiles: r.tiles ?? 0, places: r.place ? [r.place] : [], riders: 1, minAge: r.ageSec, maxAge: r.ageSec }
-      : null;
-  }
-  while (ol.children.length > 40) ol.lastChild!.remove();
+  (news ??= makeNews()).add(list);
+}
+
+for (const b of document.querySelectorAll<HTMLButtonElement>('#log .filters button')) {
+  b.onclick = () => {
+    for (const o of document.querySelectorAll('#log .filters button')) o.classList.toggle('on', o === b);
+    news?.setFilter(b.dataset.f as Topic | 'all');
+  };
 }
 
 $('newslog').onclick = () => {
   const log = $('log');
   log.hidden = !log.hidden;
   $('newslog').classList.toggle('on', !log.hidden);
+  if (!log.hidden) {
+    news?.logOpened();
+    $('research').hidden = true;
+    $('erabtn').classList.remove('on');
+  }
 };
 
 // ------------------------------------------------------------------ minimap
@@ -467,14 +419,37 @@ $('erabtn').onclick = () => {
   const box = $('research');
   box.hidden = !box.hidden;
   $('erabtn').classList.toggle('on', !box.hidden);
-  if (!box.hidden) renderResearch();
+  if (!box.hidden) {
+    renderResearch();
+    $('log').hidden = true;
+    $('newslog').classList.remove('on');
+  }
 };
 
 // ------------------------------------------------------------------ menu
 
-function closeMenu(): void { $('menu').hidden = true; }
+let menuAt: { tile: number; sx: number; sy: number; sig: string; at: number } | null = null;
+let menuPressed = false;
+function closeMenu(): void { $('menu').hidden = true; menuAt = null; }
 
-function openMenu(tile: number, sx: number, sy: number): void {
+/** What an open menu shows; when it changes (new owner, gold, troops) the menu is drawn again (playtest #16). */
+function menuSig(tile: number): string {
+  const me = state.me;
+  if (!me) return '';
+  const troops = Math.floor(me.troops * ratio);
+  const afford = BUILD_ORDER.map((b) => (me.gold >= me.costs[b] ? 1 : 0)).join('') + (me.gold >= SCOUT_GOLD ? 1 : 0) + (troops >= MIN_POST_TROOPS ? 1 : 0)
+    + (me.gold >= Math.ceil((troops / 1000) * UNITS[unit === 'archers' || unit === 'scouts' || !me.units[unit] ? 'infantry' : unit].goldPer1000) ? 1 : 0);
+  return [state.owner[tile], state.time[tile] >= 0, state.live[tile], unit, Object.values(me.units).join(), state.buildings.length, afford, ratio].join('|');
+}
+/** Redraws an open menu at once when what it offers changed, and its numbers every 1.5 s. */
+function refreshMenu(): void {
+  if (!menuAt || $('menu').hidden || menuPressed) return;
+  if (menuSig(menuAt.tile) !== menuAt.sig || performance.now() - menuAt.at > 1500) openMenu(menuAt.tile, menuAt.sx, menuAt.sy, true);
+}
+$('menu').addEventListener('pointerdown', () => { menuPressed = true; });
+window.addEventListener('pointerup', () => { menuPressed = false; });
+
+function openMenu(tile: number, sx: number, sy: number, refresh = false): void {
   const menu = $('menu');
   const me = state.me;
   if (!me || !me.alive) return;
@@ -492,28 +467,30 @@ function openMenu(tile: number, sx: number, sy: number): void {
   const troops = Math.floor(me.troops * ratio);
   if (seen && o === state.you) {
     const post = me.posts.find((p) => map.dist(p.tile, tile) <= 3);
+    // Buildings need room: the rules refuse a spot near any other building (playtest #25).
+    const crowded = state.buildings.some((b) => map.dist(b.tile, tile) < BUILDING_GAP);
     const builds = BUILD_ORDER.map((b) => {
       const cost = me.costs[b];
       const have = me.counts[b];
       const one = (b === 'stables' || b === 'workshop') && have > 0;
-      return `<button data-act="build" data-b="${b}" ${one || me.gold < cost ? 'disabled' : ''} title="${esc(BUILD_INFO[b].note)}">
+      return `<button data-act="build" data-b="${b}" ${one || crowded || me.gold < cost ? 'disabled' : ''} title="${esc(crowded ? 'Too close to another building' : BUILD_INFO[b].note)}">
         <span class="top"><span class="ico">${ICONS[b]}</span>${BUILD_INFO[b].name}</span>
-        <span class="cost">${one ? 'Built' : `${formatNumber(cost)} gold`}</span></button>`;
+        <span class="cost">${one ? 'Built' : me.gold < cost ? `${formatNumber(cost)} gold (have ${formatNumber(me.gold)})` : `${formatNumber(cost)} gold`}</span></button>`;
     }).join('');
-    html = `<div class="head"><b>Our land near ${esc(town)}</b><span>${age}</span></div>
+    html = `<div class="head"><b>Our land near ${esc(town)}</b><span>${groundName(tile)}${age}</span></div>
       ${post
         ? `<button data-act="recall"><span class="ico">${ICONS.recall}</span>Recall archers<span class="cost">${formatNumber(post.troops)} troops</span></button>`
         : ''}
       <button data-act="post" ${troops < MIN_POST_TROOPS && !post ? 'disabled' : ''}><span class="ico">${ICONS.archers}</span>${post ? 'Send more archers here' : `Post ${esc(unitName('archers').toLowerCase())} here`}<span class="cost">${formatNumber(troops)} troops (${Math.round(ratio * 100)}%)</span></button>
       <div class="note">Enemies attacking near the post lose twice the troops.</div>
-      <div class="sect">Build</div>
+      <div class="sect">Build${crowded ? '<span class="why">too close to another building</span>' : ''}</div>
       <div class="row2">${builds}</div>`;
   } else {
     const who = !seen ? 'Unexplored land' : o === 0 ? 'Empty land' : state.name(o);
     const p = o ? state.players.get(o) : undefined;
     const general = p?.general ? `<div class="general"><b>Led by ${esc(p.general)}.</b> ${esc(p.tactic ?? '')}</div>` : '';
     const marchUnit: UnitType = unit === 'archers' || unit === 'scouts' || !me.units[unit] ? 'infantry' : unit;
-    const verb = !seen ? 'March into the unknown' : o === 0 ? 'Settle this land' : `Attack ${state.name(o)}`;
+    const verb = !seen ? 'March into the unknown' : o === 0 ? 'Settle this land' : `Attack ${state.name(o).replace(/^The /, 'the ')}`;
     const gold = Math.ceil((troops / 1000) * UNITS[marchUnit].goldPer1000);
     const scoutBtn = `<button data-act="scout" ${me.gold < SCOUT_GOLD ? 'disabled' : ''}><span class="ico">${ICONS.scouts}</span>Send ${esc(unitName('scouts').toLowerCase())} here<span class="cost">${SCOUT_GOLD} gold</span></button>`;
     const attackBtn = `<button data-act="attack" data-u="${marchUnit}" ${gold > me.gold ? 'disabled' : ''}><span class="ico">${ICONS[marchUnit]}</span>${esc(verb)}<span class="cost">${formatNumber(troops)} ${esc(unitName(marchUnit).toLowerCase())}${gold ? ` · ${formatNumber(gold)} gold` : ''}</span></button>`;
@@ -521,16 +498,19 @@ function openMenu(tile: number, sx: number, sy: number): void {
       ? 'Archers guard our own land; this march uses infantry.'
       : !me.units[unit] ? `No ${unitName(unit).toLowerCase()} yet; this march uses infantry.`
       : 'Change the troop type and size at the bottom.';
-    html = `<div class="head"><b>${esc(who)}</b><span>near ${esc(town)} · ${age}</span></div>${general}
+    html = `<div class="head"><b>${esc(who)}</b><span>near ${esc(town)} · ${groundName(tile)}${age}</span></div>${general}
       ${unit === 'scouts' ? scoutBtn + attackBtn : attackBtn + scoutBtn}
       <div class="note">${esc(note)}</div>`;
   }
   menu.innerHTML = html;
   menu.hidden = false;
+  menuAt = { tile, sx, sy, sig: menuSig(tile), at: performance.now() };
   $('tip').hidden = true;
-  const w = menu.offsetWidth, h = menu.offsetHeight;
-  menu.style.left = `${Math.min(window.innerWidth - w - 8, sx + 10)}px`;
-  menu.style.top = `${Math.min(window.innerHeight - h - 8, sy + 10)}px`;
+  if (!refresh) {
+    const w = menu.offsetWidth, h = menu.offsetHeight;
+    menu.style.left = `${Math.min(window.innerWidth - w - 8, sx + 10)}px`;
+    menu.style.top = `${Math.min(window.innerHeight - h - 8, sy + 10)}px`;
+  }
   menu.querySelectorAll<HTMLButtonElement>('button[data-act]').forEach((b) => {
     b.onclick = () => {
       const act = b.dataset.act!;
@@ -548,10 +528,15 @@ function openMenu(tile: number, sx: number, sy: number): void {
 }
 
 function setRatio(r: number): void {
-  ratio = Math.min(1, Math.max(0.01, r));
+  // The rules never send less than 5%, so the slider does not offer less (playtest #15).
+  ratio = Math.min(1, Math.max(0.05, r));
   showRatio();
 }
-$<HTMLInputElement>('ratio').addEventListener('input', (e) => setRatio(Number((e.target as HTMLInputElement).value) / 100));
+const ratioInput = $<HTMLInputElement>('ratio');
+ratioInput.addEventListener('input', () => setRatio(Number(ratioInput.value) / 100));
+// Let go of the slider and the keys work again (troop keys, 1 to 0, space) (playtest #14).
+ratioInput.addEventListener('change', () => ratioInput.blur());
+ratioInput.addEventListener('pointerup', () => ratioInput.blur());
 $('pause').onclick = () => conn?.send({ type: 'pause', paused: !state.paused });
 
 // ------------------------------------------------------------------ input
@@ -615,6 +600,12 @@ document.addEventListener('pointerdown', (e) => {
   if (!menu.hidden && !menu.contains(e.target as Node) && e.target !== canvas) closeMenu();
 });
 
+/** Rough ground makes attacks cost more, so the menu and tooltip name it. Plains say nothing. */
+function groundName(t: number): string {
+  const g = map.ground[t];
+  return g === GROUND.FOREST ? 'forest · ' : g === GROUND.HILLS ? 'hills · ' : g === GROUND.MOUNTAINS ? 'mountains · ' : g === GROUND.DESERT ? 'desert · ' : '';
+}
+
 function updateTip(t: number, x: number, y: number): void {
   const tip = $('tip');
   if (t < 0 || !map.isLand(t) || state.phase === 'spawn' || !$('menu').hidden) { tip.hidden = true; return; }
@@ -623,15 +614,18 @@ function updateTip(t: number, x: number, y: number): void {
   const gen = o ? state.players.get(o)?.general : undefined;
   const who = !seen ? 'Never seen' : o === 0 ? 'Empty land' : state.name(o) + (gen ? ` (${gen})` : '');
   const age = state.live[t] ? 'live' : seen ? `news ${formatAge(state.ageSec(t))} old` : '';
-  tip.textContent = `${who}${age ? ' · ' + age : ''} · near ${map.nearestTown(t)}`;
+  tip.textContent = `${who}${age ? ' · ' + age : ''} · ${groundName(t)}near ${map.nearestTown(t)}`;
   tip.hidden = false;
   tip.style.left = `${x + 14}px`;
   tip.style.top = `${y + 14}px`;
 }
 
 function frame(): void {
-  renderer?.draw();
-  if (renderer && !$('minibox').hidden) renderer.drawMinimap(mini);
+  frameBegin();
+  if (renderer) timed('draw', () => renderer!.draw());
+  if (renderer && !$('minibox').hidden) timed('minimap', () => renderer!.drawMinimap(mini));
+  frameEnd();
+  if (renderer) perfFlags.info = `${mapId} · ${renderer.usesGpu ? 'WebGL' : '2D'} · ${conn?.mode ?? '-'} · zoom ${renderer.cam.zoom.toFixed(2)} · dpr ${devicePixelRatio} · ${innerWidth}x${innerHeight} · ${state.buildings.length} bld`;
   requestAnimationFrame(frame);
 }
 

@@ -59,7 +59,7 @@ h1, h2 { font-family: var(--title-font); font-weight: 700; letter-spacing: 0.04e
 /* ---------------------------------------------------------------- top bar */
 #topbar {
   position: fixed; top: 0; left: 0; right: 0; height: var(--bar-h);
-  display: flex; align-items: center; gap: 22px; padding: 0 10px 0 16px;
+  display: flex; align-items: center; gap: 18px; padding: 0 10px 0 16px;
   background: linear-gradient(var(--bar-top), var(--bar-bottom));
   border-bottom: 1px solid var(--gold-line);
   box-shadow: 0 2px 14px rgba(0, 0, 0, 0.45);
@@ -98,7 +98,9 @@ button.on { border-color: var(--gold); color: var(--gold); }
 .barbtn.on { color: var(--gold); border-color: transparent; background: rgba(214, 178, 94, 0.1); }
 
 /* ---------------------------------------------------------------- news cards */
-#cards { position: fixed; top: calc(var(--bar-h) + 12px); left: 12px; width: 340px; display: flex; flex-direction: column; gap: 8px; pointer-events: none; }
+/* At most three cards, and never down over the minimap (playtest #17). */
+#cards { position: fixed; top: calc(var(--bar-h) + 12px); left: 12px; width: 340px; display: flex; flex-direction: column; gap: 8px; pointer-events: none; max-height: calc(100vh - var(--bar-h) - 24px - 230px); overflow: hidden; }
+@media (max-width: 1400px) { #cards { max-height: calc(100vh - var(--bar-h) - 24px - 302px); } }
 .news {
   pointer-events: auto; cursor: pointer;
   display: flex; gap: 10px; align-items: flex-start;
@@ -121,6 +123,11 @@ button.on { border-color: var(--gold); color: var(--gold); }
 .news.tower, .news.alarm, #reports li.tower, #reports li.alarm { --k: var(--c-troops); }
 .news.self, #reports li.self { --k: var(--c-clock); }
 .news.info, #reports li.info { --k: var(--c-land); }
+/* Urgent news: red edge, a soft red glow, and it stays longest. */
+.news.urgent, #reports li.urgent { --k: #e5604f; }
+.news.urgent { background: linear-gradient(90deg, rgba(92, 34, 30, 0.96), var(--panel)); box-shadow: 0 6px 22px rgba(0, 0, 0, 0.4), 0 0 0 1px rgba(229, 96, 79, 0.35); }
+.news.urgent .txt { font-weight: 700; }
+#reports li.routine .txt { color: var(--sub); }
 @keyframes slidein { from { transform: translateX(-115%); opacity: 0; } to { transform: none; opacity: 1; } }
 @keyframes slideout { to { transform: translateX(-115%); opacity: 0; } }
 @keyframes bump { 0% { transform: translateX(8px); } 100% { transform: none; } }
@@ -129,6 +136,17 @@ button.on { border-color: var(--gold); color: var(--gold); }
 #log { top: calc(var(--bar-h) + 8px); right: 12px; width: 360px; max-height: calc(100vh - var(--bar-h) - 290px); display: flex; flex-direction: column; overflow: hidden; }
 #log h2 { margin: 0; padding: 10px 14px 8px; font-size: 15px; color: var(--gold); border-bottom: 1px solid var(--gold-line); }
 #reports { list-style: none; margin: 0; padding: 4px 6px 8px; overflow-y: auto; }
+#log .filters { display: flex; gap: 4px; padding: 7px 10px 6px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+#log .filters button { min-height: 26px; padding: 2px 9px; font-size: 13px; background: transparent; color: var(--sub); border-color: var(--line); }
+#log .filters button.on { color: var(--gold); border-color: var(--gold-line); background: rgba(214, 178, 94, 0.1); }
+.badge { min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: #c4544a; color: #fff4ec; font: 700 11px/18px var(--body-font); text-align: center; margin-left: 2px; }
+.stat.riders .ico { color: var(--sub); }
+.stat.riders b { color: var(--sub); }
+.stat.riders.busy .ico, .stat.riders.busy b { color: var(--c-gold); }
+.stat.riders.busy .ico { animation: trot 0.9s ease-in-out infinite alternate; }
+@keyframes trot { from { transform: translateY(0); } to { transform: translateY(-2px); } }
+@media (prefers-reduced-motion: reduce) { .stat.riders.busy .ico { animation: none; } }
+@media (max-width: 1250px) { .stat.riders .sub, #topbar .brand { display: none; } }
 #reports li { display: flex; gap: 9px; padding: 7px 8px; margin-top: 3px; cursor: pointer; border-radius: var(--radius); border-left: 3px solid var(--k, var(--line)); }
 #reports li:hover { background: rgba(255, 255, 255, 0.05); }
 #reports li .ico { margin-top: 2px; color: var(--k); }
@@ -223,11 +241,13 @@ button.on { border-color: var(--gold); color: var(--gold); }
 #units button.locked { opacity: 0.42; }
 #units button.locked .ico::after { content: ""; }
 
-.barbtn.era { gap: 7px; }
+.barbtn.era { gap: 7px; flex: none; }
+#topbar > .stat, #topbar > .barbtn { flex: none; }
 .barbtn.era .sub { color: var(--gold); font-size: 13px; }
 .barbtn.era.busy .ico { color: var(--gold); }
 
-#research { top: calc(var(--bar-h) + 8px); left: 50%; transform: translateX(-50%); width: 420px; padding-bottom: 8px; }
+/* Research opens at the side, not over the middle of the map (playtest #20). */
+#research { top: calc(var(--bar-h) + 8px); right: 12px; width: 400px; padding-bottom: 8px; max-height: calc(100vh - var(--bar-h) - 290px); overflow-y: auto; }
 #research h2 { margin: 0; padding: 10px 14px 4px; font-size: 15px; color: var(--gold); }
 #research .hint { margin: 0; padding: 0 14px 8px; font-size: 13px; color: var(--sub); border-bottom: 1px solid var(--gold-line); }
 #researchlist { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px 2px; }
@@ -247,6 +267,8 @@ button.on { border-color: var(--gold); color: var(--gold); }
 #menu .row2 button { min-height: 50px; flex-direction: column; align-items: flex-start; gap: 0; padding: 5px 8px; }
 #menu .row2 button .top { display: flex; align-items: center; gap: 6px; font-weight: 700; }
 #menu .row2 button .cost { margin-left: 0; font-size: 13px; }
+#menu .sect .why { font: italic 400 12px var(--body-font); letter-spacing: 0; text-transform: none; margin-left: 8px; color: #e0806f; }
+.stat.peace { font: 600 13px var(--body-font); color: #9cbc84; padding: 2px 9px; height: auto; border: 1px solid rgba(156, 188, 132, 0.4); border-radius: 10px; }
 #menu .sect { font: 700 12px var(--title-font); letter-spacing: 0.08em; text-transform: uppercase; color: var(--sub); padding: 6px 6px 2px; }
 #menu button[data-act="post"], #menu button[data-act="recall"] { border-color: var(--gold-line); }
 #menu button[data-act="scout"] .cost { color: var(--sub); }

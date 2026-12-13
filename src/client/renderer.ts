@@ -1,9 +1,11 @@
 import { LAND } from '../game/map';
-import type { UnitType } from '../game/protocol';
+import type { PlayerInfo, UnitType } from '../game/protocol';
 import { BaseLayers, buildBaseLayers, makeCanvas, Relief, RELIEF_SCALE } from './basemap';
 import { MapGL } from './mapgl';
+import { TerrainMarks } from './terrain';
 import type { Palette } from './palette';
-import type { ClientState } from './state';
+import type { ClientState, Rgb } from './state';
+import { timed } from './perf';
 
 let INK = '#1e1914';
 let TOKEN = '#efe6cf';
@@ -18,6 +20,13 @@ interface CurvedLabel {
   mx: number; my: number; ex: number; ey: number; a: number; b: number; c: number;
   size: number; // font size in tiles
   ems: number[]; // advance of each letter, in font sizes
+  /** The name drawn once at one font size; each frame only copies it (drawing letters every frame was slow). */
+  sprite?: { q: number; dpr: number; c: HTMLCanvasElement; x: number; y: number; w: number; h: number };
+}
+
+/** Font sizes are rounded to steps of about 12%, so a name is redrawn only when the zoom moves a step. */
+function quantize(px: number): number {
+  return Math.pow(2, Math.round(Math.log2(px) * 6) / 6);
 }
 
 const LETTER_GAP = 0.14; // extra space between letters, in font sizes
@@ -59,6 +68,10 @@ export class Renderer {
   private compIds: Int32Array | null = null;
   private compQueue: Int32Array | null = null;
   private ages: { x: number; y: number; age: number }[] = [];
+  private icons = new Map<string, HTMLCanvasElement>();
+  private marks: TerrainMarks;
+  private overlayKey = '';
+  private miniKey = '';
   cam: Camera;
   hover = -1;
   flash: { tile: number; until: number } | null = null;
@@ -66,8 +79,8 @@ export class Renderer {
 
   constructor(canvas: HTMLCanvasElement, overlay: HTMLCanvasElement, private s: ClientState, private pal: Palette, relief: Relief | null) {
     this.canvas = canvas;
-    this.base = buildBaseLayers(s.map, pal, relief);
-    this.glmap = new URLSearchParams(location.search).has('map2d') ? null : MapGL.create(canvas, s, this.base, pal);
+    this.base = timed('base', () => buildBaseLayers(s.map, pal, relief));
+    this.glmap = new URLSearchParams(location.search).has('map2d') ? null : timed('glinit', () => MapGL.create(canvas, s, this.base, pal));
     // Without WebGL the whole map is drawn in 2D on the overlay canvas (it sits on top; clicks
     // still reach the map canvas below it).
     this.overlay = overlay;
@@ -86,6 +99,7 @@ export class Renderer {
     this.fogPix = new Uint32Array(this.fogImg.data.buffer);
     [this.glow, this.glowCtx] = makeCanvas(w * RELIEF_SCALE, h * RELIEF_SCALE);
     [this.mist, this.mistCtx] = makeCanvas(w * RELIEF_SCALE, h * RELIEF_SCALE);
+    this.marks = new TerrainMarks(s.map);
     this.cam = { x: w / 2, y: h / 2, zoom: 2 };
     this.resize();
     this.fit();
@@ -165,25 +179,33 @@ export class Renderer {
     this.cam.y = Math.min(this.s.map.height, Math.max(0, this.cam.y));
   }
 
-  /** Repaints territory, border glow and mist from what the player knows. */
+  /**
+   * Repaints territory from what the player knows: for the minimap, the news-age notes and the
+   * names. Without WebGL it also paints the border glow and mist that the GPU map draws itself.
+   */
   private paintTerritory(): void {
-    const s = this.s, m = s.map, w = m.width, pal = this.pal;
+    const s = this.s, m = s.map, w = m.width, pal = this.pal, full = !this.glmap;
     const pix = this.terrPix, edge = this.edgePix, fog = this.fogPix;
     const glowYou = rgba(pal.glowYou[0], pal.glowYou[1], pal.glowYou[2], 1);
+    const mistPx = rgba(pal.mist[0], pal.mist[1], pal.mist[2], 0.9);
     const mixTo = pal.staleMix;
     const cell = 36;
     const cellsX = Math.ceil(m.width / cell);
     const ageSum = new Float64Array(cellsX * Math.ceil(m.height / cell));
     const ageN = new Uint32Array(ageSum.length);
+    // Colours by owner id, looked up once (a Map lookup per tile was a third of the time).
+    const maxId = Math.max(1, ...s.players.keys());
+    const lut = new Array<(PlayerInfo & { rgb: Rgb }) | undefined>(maxId + 1);
+    for (const [id, p] of s.players) lut[id] = p;
     for (let t = 0; t < m.size; t++) {
       edge[t] = 0;
       fog[t] = 0;
       if (m.terrain[t] !== LAND) { pix[t] = 0; continue; }
       const tm = s.time[t];
-      if (tm < 0) { pix[t] = 0; fog[t] = 0xff000000; continue; } // never seen: mist
+      if (tm < 0) { pix[t] = 0; fog[t] = full ? 0xff000000 : mistPx; continue; } // never seen: mist
       const o = s.owner[t];
       if (o === 0) { pix[t] = 0; continue; }
-      const p = s.players.get(o);
+      const p = lut[o];
       if (!p) { pix[t] = 0; continue; }
       const x = t % w, y = (t / w) | 0;
       let border = false;
@@ -191,7 +213,8 @@ export class Renderer {
       else if (x < w - 1 && m.terrain[t + 1] === LAND && s.owner[t + 1] !== o) border = true;
       else if (t >= w && m.terrain[t - w] === LAND && s.owner[t - w] !== o) border = true;
       else if (t < m.size - w && m.terrain[t + w] === LAND && s.owner[t + w] !== o) border = true;
-      const live = s.live[t] === 1;
+      // Our own land is always bright (Cindy, 13 Dec 2026); others fade with the age of the news.
+      const live = s.live[t] === 1 || o === s.you;
       let { r, g, b } = p.rgb;
       let a: number;
       if (live) {
@@ -209,18 +232,22 @@ export class Renderer {
       }
       if (border) {
         const k = pal.borderDarken;
-        if (o === s.you) edge[t] = glowYou;
-        else if (p.kind === 'country') edge[t] = rgba(r + (255 - r) * 0.5, g + (255 - g) * 0.5, b + (255 - b) * 0.5, live ? 0.75 : 0.4);
+        if (full) {
+          if (o === s.you) edge[t] = glowYou;
+          else if (p.kind === 'country') edge[t] = rgba(r + (255 - r) * 0.5, g + (255 - g) * 0.5, b + (255 - b) * 0.5, live ? 0.75 : 0.4);
+        }
         r *= k; g *= k; b *= k;
       }
       pix[t] = rgba(r, g, b, a);
     }
     this.terrCtx.putImageData(this.terrImg, 0, 0);
-    this.edgeCtx.putImageData(this.edgeImg, 0, 0);
     this.fogCtx.putImageData(this.fogImg, 0, 0);
     const now = performance.now();
-    if (now - this.lastFx > 250) { this.softenLayers(); this.lastFx = now; }
-    if (now - this.lastLabels > 600) { this.computeLabels(); this.lastLabels = now; }
+    if (full) {
+      this.edgeCtx.putImageData(this.edgeImg, 0, 0);
+      if (now - this.lastFx > 250) { timed('soften', () => this.softenLayers()); this.lastFx = now; }
+    }
+    if (now - this.lastLabels > 600) { timed('labelfit', () => this.computeLabels()); this.lastLabels = now; }
     this.ages = [];
     for (let c = 0; c < ageN.length; c++) {
       if (ageN[c] < 450) continue;
@@ -283,8 +310,8 @@ export class Renderer {
         const x = t % w, y = (t / w) | 0, cx = x + 0.5, cy = y + 0.5;
         acc.n++; acc.sx += cx; acc.sy += cy; acc.sxx += cx * cx; acc.syy += cy * cy; acc.sxy += cx * cy;
         if (s.live[t]) acc.live++;
-        const nb = [x > 0 ? t - 1 : -1, x < w - 1 ? t + 1 : -1, t - w, t + w];
-        for (const n of nb) {
+        for (let j = 0; j < 4; j++) {
+          const n = j === 0 ? (x > 0 ? t - 1 : -1) : j === 1 ? (x < w - 1 ? t + 1 : -1) : j === 2 ? t - w : t + w;
           if (n < 0 || n >= m.size || comp[n] >= 0 || s.time[n] < 0 || s.owner[n] !== o || m.terrain[n] !== LAND) continue;
           comp[n] = id;
           queue[tail++] = n;
@@ -324,6 +351,7 @@ export class Renderer {
       f.bins[k * 3]++; f.bins[k * 3 + 1] += v; f.bins[k * 3 + 2] += v * v;
     }
     const labels: CurvedLabel[] = [];
+    const oldById = new Map(this.labels.map((l) => [l.id, l]));
     for (const f of fits.values()) {
       const p = s.players.get(f.id)!;
       // Weighted least squares for v = a·u² + b·u + c through the middle of each slice.
@@ -352,7 +380,14 @@ export class Renderer {
       const label: CurvedLabel = { id: f.id, text, kind: p.kind, stale: f.stale, mx: f.mx, my: f.my, ex: f.ex, ey: f.ey, a, b, c, size, ems };
       // Shrink the name until it sits on the realm's own land; drop it if it never does.
       for (let tries = 0; tries < 5 && this.labelCover(label, comp, f.comp) < 0.8; tries++) label.size *= 0.75;
-      if (this.labelCover(label, comp, f.comp) >= 0.8) labels.push(label);
+      if (this.labelCover(label, comp, f.comp) < 0.8) continue;
+      // A name whose shape barely changed keeps its drawing (redrawing every name twice a second cost up to 41 ms).
+      const old = oldById.get(f.id);
+      if (old && old.text === label.text && Math.abs(old.size / label.size - 1) < 0.08 && Math.abs(old.ex * label.ey - old.ey * label.ex) < 0.06
+        && Math.abs(old.a - label.a) * f.half * f.half < 0.5 && Math.abs(old.b - label.b) * f.half < 0.5 && Math.abs(old.c - label.c) < 0.6) {
+        old.mx = label.mx; old.my = label.my; old.stale = label.stale;
+        labels.push(old);
+      } else labels.push(label);
     }
     this.labels = labels;
   }
@@ -394,26 +429,37 @@ export class Renderer {
     const mw = s.map.width * cam.zoom, mh = s.map.height * cam.zoom;
     const nowMs = performance.now();
     if (this.glmap) {
-      // The GPU gets every change at once (at most 15 times a second); names, news ages and the
-      // minimap are worked out on the CPU a few times a second.
+      // The GPU gets the changed rows at most 15 times a second, and draws only when something
+      // changed. Names, news ages and the minimap are worked out on the CPU a few times a second.
       if (s.territoryDirty && nowMs - this.glUploaded > 66) {
-        this.glmap.upload();
+        const rows = s.takeDirtyRows();
+        if (rows) timed('upload', () => this.glmap!.upload(rows));
         this.glUploaded = nowMs;
         s.territoryDirty = false;
         this.cpuStale = true;
       }
-      if ((this.cpuStale && nowMs - this.lastPaint > 250) || nowMs - this.lastPaint > 1000) {
+      if ((this.cpuStale && nowMs - this.lastPaint > 400) || nowMs - this.lastPaint > 1500) {
         const dirty = s.territoryDirty;
-        this.paintTerritory();
+        timed('paint', () => this.paintTerritory());
         s.territoryDirty = dirty;
         this.cpuStale = false;
       }
-      this.glmap.draw(cam, W, H, this.dpr);
-      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      timed('gl', () => this.glmap!.draw(cam, W, H, this.dpr));
+    } else if (s.territoryDirty || nowMs - this.lastPaint > 1000) {
+      timed('paint', () => this.paintTerritory());
+    }
+
+    // The markers on top are drawn again only when something they show changed, or while something moves.
+    const flashing = !!this.flash && nowMs < this.flash.until;
+    const moving = s.riders.length > 0 || flashing;
+    const key = `${cam.x},${cam.y},${cam.zoom},${W},${H},${this.dpr},${s.version},${this.hover},${this.lastPaint},${this.labels.length}`;
+    if (!moving && key === this.overlayKey) return;
+    this.overlayKey = key;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    if (this.glmap) {
       ctx.clearRect(0, 0, this.overlay.width, this.overlay.height);
       ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     } else {
-      if (s.territoryDirty || nowMs - this.lastPaint > 1000) this.paintTerritory();
       ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
       ctx.fillStyle = `rgb(${pal.seaDeep.join(',')})`;
       ctx.fillRect(0, 0, W, H);
@@ -430,24 +476,38 @@ export class Renderer {
       ctx.globalAlpha = 1;
       this.fadeEdges(ox, oy, mw, mh);
     }
+    timed('overlay', () => this.drawOverlay(ox, oy, W, H));
+  }
 
+  private drawOverlay(ox: number, oy: number, W: number, H: number): void {
+    const s = this.s, ctx = this.ctx, cam = this.cam, pal = this.pal;
     const toS = (x: number, y: number): [number, number] => [ox + x * cam.zoom, oy + y * cam.zoom];
     const tileS = (t: number) => toS(s.map.x(t) + 0.5, s.map.y(t) + 0.5);
 
-    // Live sight: dashed rings around our capital and watchtowers.
-    ctx.save();
-    ctx.setLineDash([7, 6]);
-    for (const [width, colour] of [[3.2, 'rgba(20,16,12,0.35)'], [1.4, 'rgba(250,240,214,0.85)']] as const) {
-      ctx.lineWidth = width;
-      ctx.strokeStyle = colour;
-      for (const src of s.sightSources) {
-        const [x, y] = tileS(src.tile);
+    // Forests, hills, mountains and desert as atlas symbols, when zoomed in.
+    timed('terrain', () => this.marks.draw(ctx, cam, W, H, this.dpr, (t) => s.time[t] >= 0));
+
+    // Live sight: dashed rings around our capital and watchtowers. Zoomed out they would only be
+    // clutter (the bright land already shows what we see), so they fade away.
+    const ringA = Math.min(1, Math.max(0, (cam.zoom - 1.6) / 1.4));
+    if (ringA > 0) {
+      ctx.save();
+      ctx.setLineDash([7, 6]);
+      for (const [width, colour] of [[3.2, `rgba(20,16,12,${0.35 * ringA})`], [1.4, `rgba(250,240,214,${0.85 * ringA})`]] as const) {
+        ctx.lineWidth = width;
+        ctx.strokeStyle = colour;
         ctx.beginPath();
-        ctx.arc(x, y, src.radius * cam.zoom, 0, Math.PI * 2);
+        for (const src of s.sightSources) {
+          const [x, y] = tileS(src.tile);
+          const r = src.radius * cam.zoom;
+          if (x + r < 0 || y + r < 0 || x - r > W || y - r > H) continue;
+          ctx.moveTo(x + r, y);
+          ctx.arc(x, y, r, 0, Math.PI * 2);
+        }
         ctx.stroke();
       }
+      ctx.restore();
     }
-    ctx.restore();
 
     // How old the news is, written on faded areas.
     if (cam.zoom >= 3.4) {
@@ -468,7 +528,7 @@ export class Renderer {
     }
 
     // Names of realms, curved along their land.
-    this.drawLabels(ox, oy);
+    timed('labels', () => this.drawLabels(ox, oy));
 
     // Our garrisons' guarded ground, when zoomed in enough to matter.
     if (cam.zoom >= 3 && s.me) {
@@ -476,29 +536,19 @@ export class Renderer {
       ctx.setLineDash([3, 5]);
       ctx.lineWidth = 1.2;
       ctx.strokeStyle = 'rgba(255,238,200,0.45)';
+      ctx.beginPath();
+      const r = (s.me.done.includes('castles') ? 10 : 7) * cam.zoom;
       for (const b of s.buildings) {
         if (b.type !== 'garrison' || b.owner !== s.you) continue;
         const [x, y] = tileS(b.tile);
-        ctx.beginPath();
-        ctx.arc(x, y, (s.me.done.includes('castles') ? 10 : 7) * cam.zoom, 0, Math.PI * 2);
-        ctx.stroke();
+        ctx.moveTo(x + r, y);
+        ctx.arc(x, y, r, 0, Math.PI * 2);
       }
+      ctx.stroke();
       ctx.restore();
     }
 
-    // Buildings.
-    for (const b of s.buildings) {
-      const [x, y] = tileS(b.tile);
-      if (x < -20 || y < -20 || x > W + 20 || y > H + 20) continue;
-      const p = s.players.get(b.owner);
-      const col = p ? p.color : '#888';
-      const size = Math.max(9, Math.min(18, cam.zoom * 2.4));
-      if (b.type === 'tower') drawTower(ctx, x, y, size, col);
-      else if (b.type === 'garrison') drawGarrison(ctx, x, y, size, col);
-      else if (b.type === 'stables') drawStables(ctx, x, y, size, col);
-      else if (b.type === 'workshop') drawWorkshop(ctx, x, y, size, col);
-      else drawCity(ctx, x, y, size, col);
-    }
+    timed('icons', () => this.drawBuildings(tileS, W, H));
 
     // Archer posts: the ground they guard, and how many archers stand there.
     const myColor = s.players.get(s.you)?.color ?? pal.human;
@@ -553,7 +603,7 @@ export class Renderer {
       drawStar(ctx, x, y - Math.max(9, Math.min(18, cam.zoom * 2.6)), Math.max(6.5, Math.min(12, cam.zoom * 1.7)));
     }
 
-    // Riders on their way to our capital.
+    // Riders on their way to our capital, carrying news we do not have yet.
     const now = s.smoothTick();
     for (const r of s.riders) {
       const f = Math.min(1, Math.max(0, (now - r.departTick) / (r.arriveTick - r.departTick)));
@@ -592,6 +642,60 @@ export class Renderer {
     }
   }
 
+  /**
+   * Buildings as small atlas symbols. Zoomed out only cities show (late games had hundreds of icons
+   * on top of each other), and where icons would overlap the more important one wins.
+   */
+  private drawBuildings(tileS: (t: number) => [number, number], W: number, H: number): void {
+    const s = this.s, ctx = this.ctx, z = this.cam.zoom;
+    const size = Math.round(Math.max(9, Math.min(18, z * 2.4)));
+    const rank = (type: string, owner: number) => (owner === s.you ? 0 : 10) + (type === 'city' ? 0 : type === 'tower' ? 1 : type === 'garrison' ? 2 : 3);
+    const list: { x: number; y: number; type: string; col: string; r: number }[] = [];
+    for (const b of s.buildings) {
+      const mine = b.owner === s.you;
+      // Zoomed out: our own buildings and other cities only; far out: cities only.
+      if (z < 1.6 && b.type !== 'city') continue;
+      if (z < 2.6 && !mine && b.type !== 'city') continue;
+      const [x, y] = tileS(b.tile);
+      if (x < -20 || y < -20 || x > W + 20 || y > H + 20) continue;
+      const p = s.players.get(b.owner);
+      list.push({ x, y, type: b.type, col: p ? p.color : '#888', r: rank(b.type, b.owner) });
+    }
+    list.sort((a, b) => a.r - b.r);
+    const cell = size * 0.9;
+    const taken = new Set<number>();
+    const keep: typeof list = [];
+    for (const it of list) {
+      const k = Math.floor(it.x / cell) * 4096 + Math.floor(it.y / cell);
+      if (taken.has(k)) continue;
+      taken.add(k);
+      keep.push(it);
+    }
+    // Least important first, so the most important ends up on top.
+    for (let i = keep.length - 1; i >= 0; i--) {
+      const it = keep[i];
+      const img = this.icon(it.type, it.col, size);
+      const half = img.width / this.dpr / 2;
+      ctx.drawImage(img, it.x - half, it.y - half, half * 2, half * 2);
+    }
+  }
+
+  /** A building symbol drawn once per type, colour and size, then copied. */
+  private icon(type: string, col: string, size: number): HTMLCanvasElement {
+    const key = `${type}|${col}|${size}|${this.dpr}`;
+    let c = this.icons.get(key);
+    if (c) return c;
+    if (this.icons.size > 600) this.icons.clear();
+    const box = Math.ceil(size * 1.6 + 4);
+    c = document.createElement('canvas');
+    c.width = c.height = Math.ceil(box * this.dpr);
+    const g = c.getContext('2d')!;
+    g.scale(this.dpr, this.dpr);
+    drawToken(g, box / 2, box / 2, type === 'city' ? size * 1.12 : size, col, type);
+    this.icons.set(key, c);
+    return c;
+  }
+
   /** Fades the map's cut edges into the sea colour, like the margin of an atlas page. */
   private fadeEdges(ox: number, oy: number, mw: number, mh: number): void {
     const ctx = this.ctx, d = 22 * this.cam.zoom;
@@ -612,57 +716,90 @@ export class Renderer {
   }
 
   private drawLabels(ox: number, oy: number): void {
-    const ctx = this.ctx, z = this.cam.zoom, pal = this.pal;
+    const ctx = this.ctx, z = this.cam.zoom;
     const W = window.innerWidth, H = window.innerHeight;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.lineJoin = 'round';
+    let budget = 4; // names drawn afresh per frame; the rest reuse their old drawing until their turn
     for (const l of this.labels) {
-      const px = Math.min(84, l.size * z);
+      // Names stop growing at a cap, smaller for your own realm (it was huge zoomed in), and fade
+      // as you zoom in further so they never hide the land they name.
+      const cap = l.id === this.s.you ? 40 : l.kind === 'tribe' ? 34 : 56;
+      const raw = l.size * z;
+      const px = Math.min(cap, raw);
       if (px < (l.kind === 'tribe' ? 11 : 10)) continue;
-      const total = l.ems.reduce((x, y) => x + y, 0) * px + LETTER_GAP * px * (l.ems.length - 1);
-      const [cx, cy] = [ox + l.mx * z, oy + l.my * z];
-      if (cx < -total || cy < -total || cx > W + total || cy > H + total) continue;
-      const alpha = (l.kind === 'tribe' ? 0.6 : 0.82) * (l.stale ? 0.72 : 1);
-      ctx.font = `${l.kind === 'tribe' ? 600 : 700} ${px}px ${pal.mapFont}`;
-      ctx.fillStyle = `rgba(${pal.labelInk.join(',')},${alpha})`;
-      ctx.strokeStyle = `rgba(${pal.labelHalo.join(',')},${alpha * 0.4})`;
-      ctx.lineWidth = Math.max(2, px * 0.1);
-      const base = Math.atan2(l.ey, l.ex);
-      let u = -total / z / 2;
-      const glyphs: [string, number, number, number][] = [];
-      for (let i = 0; i < l.text.length; i++) {
-        const adv = l.ems[i] * px;
-        const uc = u + adv / 2 / z;
-        const v = l.a * uc * uc + l.b * uc + l.c;
-        const x = ox + (l.mx + uc * l.ex - v * l.ey) * z;
-        const y = oy + (l.my + uc * l.ey + v * l.ex) * z;
-        glyphs.push([l.text[i], x, y, base + Math.atan(2 * l.a * uc + l.b)]);
-        u += (adv + LETTER_GAP * px) / z;
-      }
-      for (const pass of [0, 1]) {
-        for (const [ch, x, y, ang] of glyphs) {
-          ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
-          ctx.translate(x, y);
-          ctx.rotate(ang);
-          if (pass === 0) ctx.strokeText(ch, 0, 0);
-          else ctx.fillText(ch, 0, 0);
-        }
-      }
-      ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+      const over = raw / cap;
+      const alpha = (l.kind === 'tribe' ? 0.6 : 0.82) * (l.stale ? 0.72 : 1) * (over > 1 ? Math.max(0.35, 1 - (over - 1) * 0.3) : 1);
+      const q = quantize(px);
+      if ((!l.sprite || l.sprite.q !== q || l.sprite.dpr !== this.dpr) && (budget-- > 0 || !l.sprite)) l.sprite = this.renderLabel(l, q);
+      const sp = l.sprite!, k = px / sp.q;
+      const cx = ox + l.mx * z, cy = oy + l.my * z;
+      const x = cx + sp.x * k, y = cy + sp.y * k, w = sp.w * k, h = sp.h * k;
+      if (x > W || y > H || x + w < 0 || y + h < 0) continue;
+      ctx.globalAlpha = alpha;
+      ctx.drawImage(sp.c, x, y, w, h);
     }
+    ctx.globalAlpha = 1;
+  }
+
+  /** Draws a curved name once at font size px, centred on its realm's middle. */
+  private renderLabel(l: CurvedLabel, px: number): NonNullable<CurvedLabel['sprite']> {
+    const pal = this.pal, z = px / l.size, dpr = this.dpr;
+    const total = l.ems.reduce((x, y) => x + y, 0) * px + LETTER_GAP * px * (l.ems.length - 1);
+    const base = Math.atan2(l.ey, l.ex);
+    let u = -total / z / 2;
+    const glyphs: [string, number, number, number][] = [];
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (let i = 0; i < l.text.length; i++) {
+      const adv = l.ems[i] * px;
+      const uc = u + adv / 2 / z;
+      const v = l.a * uc * uc + l.b * uc + l.c;
+      const x = (uc * l.ex - v * l.ey) * z;
+      const y = (uc * l.ey + v * l.ex) * z;
+      glyphs.push([l.text[i], x, y, base + Math.atan(2 * l.a * uc + l.b)]);
+      x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y);
+      u += (adv + LETTER_GAP * px) / z;
+    }
+    const pad = px * 0.9;
+    const bx = Math.floor(x0 - pad), by = Math.floor(y0 - pad);
+    const bw = Math.ceil(x1 + pad) - bx, bh = Math.ceil(y1 + pad) - by;
+    const c = document.createElement('canvas');
+    c.width = Math.max(1, Math.ceil(bw * dpr));
+    c.height = Math.max(1, Math.ceil(bh * dpr));
+    const g = c.getContext('2d')!;
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    g.lineJoin = 'round';
+    g.font = `${l.kind === 'tribe' ? 600 : 700} ${px}px ${pal.mapFont}`;
+    g.fillStyle = `rgb(${pal.labelInk.join(',')})`;
+    g.strokeStyle = `rgba(${pal.labelHalo.join(',')},0.4)`;
+    g.lineWidth = Math.max(2, px * 0.1);
+    for (const pass of [0, 1]) {
+      for (const [ch, x, y, ang] of glyphs) {
+        g.setTransform(dpr, 0, 0, dpr, 0, 0);
+        g.translate(x - bx, y - by);
+        g.rotate(ang);
+        if (pass === 0) g.strokeText(ch, 0, 0);
+        else g.fillText(ch, 0, 0);
+      }
+    }
+    return { q: px, dpr, c, x: bx, y: by, w: bw, h: bh };
   }
 
   /** The whole map in a small box, with a frame showing what the main view covers. */
   drawMinimap(c: HTMLCanvasElement): void {
+    const key = `${this.cam.x},${this.cam.y},${this.cam.zoom},${c.width},${c.height},${this.lastPaint},${window.innerWidth},${window.innerHeight}`;
+    if (key === this.miniKey) return;
+    this.miniKey = key;
     const ctx = c.getContext('2d')!, w = c.width, h = c.height, m = this.s.map;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.imageSmoothingEnabled = true;
     ctx.drawImage(this.base.thumb, 0, 0, w, h);
     ctx.drawImage(this.terr, 0, 0, w, h);
-    ctx.globalAlpha = 0.9;
-    ctx.drawImage(this.mist, 0, 0, w, h);
-    ctx.globalAlpha = 1;
+    if (this.glmap) ctx.drawImage(this.fog, 0, 0, w, h);
+    else {
+      ctx.globalAlpha = 0.9;
+      ctx.drawImage(this.mist, 0, 0, w, h);
+      ctx.globalAlpha = 1;
+    }
     const kx = w / m.width, ky = h / m.height;
     if (this.s.me && this.s.me.capital >= 0) {
       ctx.fillStyle = `rgb(${this.pal.glowYou.join(',')})`;
@@ -705,45 +842,80 @@ function rgba(r: number, g: number, b: number, a: number): number {
   return ((Math.round(a * 255) & 255) << 24) | ((Math.round(b) & 255) << 16) | ((Math.round(g) & 255) << 8) | (Math.round(r) & 255);
 }
 
-function drawCity(ctx: CanvasRenderingContext2D, x: number, y: number, s: number, col: string): void {
+/**
+ * A building as a round seal: parchment disc, a ring in the owner's colour, and an inked symbol,
+ * the same family as the march banners and post badges, so every marker on the map reads alike.
+ */
+function drawToken(ctx: CanvasRenderingContext2D, x: number, y: number, s: number, col: string, type: string): void {
+  const r = s * 0.62;
   ctx.save();
   ctx.translate(x, y);
-  ctx.fillStyle = col;
-  ctx.strokeStyle = INK;
-  ctx.lineWidth = 1.3;
   ctx.beginPath();
-  ctx.moveTo(-s * 0.5, s * 0.35);
-  ctx.lineTo(-s * 0.5, -s * 0.1);
-  ctx.lineTo(-s * 0.15, -s * 0.45);
-  ctx.lineTo(s * 0.15, -s * 0.1);
-  ctx.lineTo(s * 0.15, -s * 0.3);
-  ctx.lineTo(s * 0.5, -s * 0.3);
-  ctx.lineTo(s * 0.5, s * 0.35);
-  ctx.closePath();
+  ctx.arc(0, 0, r + 1, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(20,16,12,0.35)';
   ctx.fill();
-  ctx.stroke();
-  ctx.restore();
-}
-
-function drawTower(ctx: CanvasRenderingContext2D, x: number, y: number, s: number, col: string): void {
-  ctx.save();
-  ctx.translate(x, y);
-  ctx.fillStyle = col;
-  ctx.strokeStyle = INK;
-  ctx.lineWidth = 1.3;
-  const w = s * 0.32;
   ctx.beginPath();
-  ctx.moveTo(-w, s * 0.5);
-  ctx.lineTo(-w * 0.8, -s * 0.45);
-  ctx.lineTo(-w * 1.15, -s * 0.45);
-  ctx.lineTo(-w * 1.15, -s * 0.7);
-  ctx.lineTo(w * 1.15, -s * 0.7);
-  ctx.lineTo(w * 1.15, -s * 0.45);
-  ctx.lineTo(w * 0.8, -s * 0.45);
-  ctx.lineTo(w, s * 0.5);
-  ctx.closePath();
+  ctx.arc(0, 0, r, 0, Math.PI * 2);
+  ctx.fillStyle = TOKEN;
   ctx.fill();
+  ctx.lineWidth = Math.max(1.8, s * 0.16);
+  ctx.strokeStyle = col;
   ctx.stroke();
+  ctx.strokeStyle = INK;
+  ctx.fillStyle = INK;
+  ctx.lineWidth = Math.max(1, s * 0.075);
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+  const u = r * 0.62;
+  ctx.beginPath();
+  if (type === 'city') {
+    // Three houses with pitched roofs, the middle one taller.
+    const house = (cx: number, w: number, h: number) => {
+      ctx.moveTo(cx - w, u * 0.62); ctx.lineTo(cx - w, u * 0.62 - h); ctx.lineTo(cx, u * 0.62 - h - w * 0.9);
+      ctx.lineTo(cx + w, u * 0.62 - h); ctx.lineTo(cx + w, u * 0.62); ctx.closePath();
+    };
+    house(-u * 0.58, u * 0.3, u * 0.55);
+    house(u * 0.58, u * 0.3, u * 0.55);
+    ctx.fill();
+    ctx.beginPath();
+    house(0, u * 0.36, u * 0.85);
+    ctx.fillStyle = col;
+    ctx.fill();
+    ctx.stroke();
+  } else if (type === 'tower') {
+    // A stone tower with battlements.
+    ctx.moveTo(-u * 0.34, u * 0.75); ctx.lineTo(-u * 0.3, -u * 0.4); ctx.lineTo(-u * 0.5, -u * 0.4); ctx.lineTo(-u * 0.5, -u * 0.8);
+    ctx.lineTo(-u * 0.25, -u * 0.8); ctx.lineTo(-u * 0.25, -u * 0.6); ctx.lineTo(-u * 0.08, -u * 0.6); ctx.lineTo(-u * 0.08, -u * 0.8);
+    ctx.lineTo(u * 0.08, -u * 0.8); ctx.lineTo(u * 0.08, -u * 0.6); ctx.lineTo(u * 0.25, -u * 0.6); ctx.lineTo(u * 0.25, -u * 0.8);
+    ctx.lineTo(u * 0.5, -u * 0.8); ctx.lineTo(u * 0.5, -u * 0.4); ctx.lineTo(u * 0.3, -u * 0.4); ctx.lineTo(u * 0.34, u * 0.75);
+    ctx.closePath();
+    ctx.fill();
+  } else if (type === 'garrison') {
+    // A shield with a cross.
+    ctx.moveTo(-u * 0.6, -u * 0.7); ctx.lineTo(u * 0.6, -u * 0.7); ctx.lineTo(u * 0.6, -u * 0.05);
+    ctx.quadraticCurveTo(u * 0.55, u * 0.55, 0, u * 0.82); ctx.quadraticCurveTo(-u * 0.55, u * 0.55, -u * 0.6, -u * 0.05);
+    ctx.closePath();
+    ctx.fillStyle = col;
+    ctx.fill();
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(0, -u * 0.5); ctx.lineTo(0, u * 0.55); ctx.moveTo(-u * 0.38, -u * 0.12); ctx.lineTo(u * 0.38, -u * 0.12);
+    ctx.strokeStyle = TOKEN;
+    ctx.stroke();
+  } else if (type === 'stables') {
+    // A horseshoe.
+    ctx.lineWidth = Math.max(1.6, s * 0.14);
+    ctx.arc(0, -u * 0.05, u * 0.55, Math.PI * 0.82, Math.PI * 2.18);
+    ctx.stroke();
+  } else {
+    // A small trebuchet.
+    ctx.moveTo(-u * 0.6, u * 0.7); ctx.lineTo(0, -u * 0.25); ctx.lineTo(u * 0.6, u * 0.7);
+    ctx.moveTo(-u * 0.75, -u * 0.7); ctx.lineTo(u * 0.55, -u * 0.05);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(-u * 0.72, -u * 0.62, u * 0.16, 0, Math.PI * 2);
+    ctx.fill();
+  }
   ctx.restore();
 }
 
@@ -807,67 +979,8 @@ function formatTroops(n: number): string {
   return String(Math.round(n));
 }
 
-/** A shield: garrison. */
-function drawGarrison(ctx: CanvasRenderingContext2D, x: number, y: number, s: number, col: string): void {
-  ctx.save();
-  ctx.translate(x, y);
-  ctx.fillStyle = col;
-  ctx.strokeStyle = INK;
-  ctx.lineWidth = 1.3;
-  ctx.beginPath();
-  ctx.moveTo(-s * 0.45, -s * 0.45);
-  ctx.lineTo(s * 0.45, -s * 0.45);
-  ctx.lineTo(s * 0.45, 0);
-  ctx.quadraticCurveTo(s * 0.4, s * 0.38, 0, s * 0.55);
-  ctx.quadraticCurveTo(-s * 0.4, s * 0.38, -s * 0.45, 0);
-  ctx.closePath();
-  ctx.fill();
-  ctx.stroke();
-  ctx.strokeStyle = 'rgba(255,248,230,0.85)';
-  ctx.beginPath();
-  ctx.moveTo(0, -s * 0.3); ctx.lineTo(0, s * 0.35);
-  ctx.moveTo(-s * 0.28, -s * 0.08); ctx.lineTo(s * 0.28, -s * 0.08);
-  ctx.stroke();
-  ctx.restore();
-}
 
-/** A horseshoe: stables. */
-function drawStables(ctx: CanvasRenderingContext2D, x: number, y: number, s: number, col: string): void {
-  ctx.save();
-  ctx.translate(x, y);
-  ctx.lineCap = 'round';
-  ctx.strokeStyle = INK;
-  ctx.lineWidth = s * 0.34;
-  ctx.beginPath();
-  ctx.arc(0, -s * 0.05, s * 0.32, Math.PI * 0.85, Math.PI * 2.15);
-  ctx.stroke();
-  ctx.strokeStyle = col;
-  ctx.lineWidth = s * 0.2;
-  ctx.stroke();
-  ctx.restore();
-}
 
-/** A small trebuchet frame: workshop. */
-function drawWorkshop(ctx: CanvasRenderingContext2D, x: number, y: number, s: number, col: string): void {
-  ctx.save();
-  ctx.translate(x, y);
-  ctx.fillStyle = col;
-  ctx.strokeStyle = INK;
-  ctx.lineWidth = 1.3;
-  ctx.beginPath();
-  ctx.moveTo(-s * 0.5, s * 0.4);
-  ctx.lineTo(0, -s * 0.35);
-  ctx.lineTo(s * 0.5, s * 0.4);
-  ctx.closePath();
-  ctx.fill();
-  ctx.stroke();
-  ctx.beginPath();
-  ctx.moveTo(-s * 0.55, -s * 0.5);
-  ctx.lineTo(s * 0.35, -s * 0.15);
-  ctx.lineWidth = 2;
-  ctx.stroke();
-  ctx.restore();
-}
 
 /** A tiny emblem per troop type, drawn in a circle of radius r. */
 function drawUnitGlyph(ctx: CanvasRenderingContext2D, unit: UnitType, r: number): void {
