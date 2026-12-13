@@ -106,7 +106,7 @@ button.on { border-color: var(--gold); color: var(--gold); }
 @media (max-width: 1600px) { #eraname { display: none; } }
 
 /* Top left: the leaderboard. */
-#board { top: var(--gap); left: var(--gap); width: 286px; padding: 8px 0 6px; }
+#board { top: var(--gap); left: var(--gap); width: 312px; padding: 8px 0 6px; }
 #board .bh { display: flex; align-items: center; gap: 8px; padding: 0 8px 0 12px; }
 #board .ttl { font: 700 13px var(--title-font); letter-spacing: 0.12em; text-transform: uppercase; color: var(--gold); }
 #board .win { margin-left: auto; font: 700 15px var(--body-font); font-variant-numeric: tabular-nums; color: var(--text); }
@@ -118,21 +118,24 @@ button.on { border-color: var(--gold); color: var(--gold); }
 #board .goal .bar i { position: absolute; left: 80%; top: -3px; width: 2px; height: 11px; background: var(--gold); border-radius: 1px; }
 #board .goal .sub { font-size: 12px; color: var(--sub); white-space: nowrap; }
 #boardrows { list-style: none; margin: 0; padding: 4px 4px 2px; }
-#boardrows li { display: grid; grid-template-columns: 18px 12px 1fr 50px 74px; align-items: center; gap: 6px; height: 26px; padding: 0 8px; border-radius: 3px; cursor: pointer; font-size: 14px; }
+#boardrows li { display: grid; grid-template-columns: 16px 14px 1fr 44px 66px; align-items: center; gap: 7px; min-height: 30px; padding: 0 8px; border-radius: 3px; cursor: pointer; font-size: 14px; }
 #boardrows li:hover { background: rgba(255, 255, 255, 0.06); }
 #boardrows li.you { background: rgba(93, 143, 232, 0.16); box-shadow: inset 2px 0 0 #6f9cf0; }
 #boardrows li.gap { height: 10px; cursor: default; background: none; }
 #boardrows li.gap::after { content: "···"; grid-column: 1 / -1; color: var(--sub); text-align: center; line-height: 4px; }
 #boardrows .rk { color: var(--sub); font-variant-numeric: tabular-nums; text-align: right; font-size: 13px; }
-#boardrows .sw { width: 11px; height: 11px; margin: 0; border-radius: 2px; box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.25); }
-#boardrows .nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* each realm's crest: a small shield in its colour */
+#boardrows .sw { width: 14px; height: 17px; margin: 0; clip-path: polygon(0 0, 100% 0, 100% 62%, 50% 100%, 0 62%); box-shadow: inset 0 0 0 2px rgba(0, 0, 0, 0.22), inset 0 3px 0 rgba(255, 255, 255, 0.25); }
+#boardrows .nm { display: flex; flex-direction: column; min-width: 0; line-height: 1.1; padding: 2px 0; }
+#boardrows .nm b, #boardrows .nm small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#boardrows .nm b { font-weight: 500; }
+#boardrows .nm small { font-size: 11.5px; color: var(--sub); }
 #boardrows .nm svg { width: 14px; height: 10px; margin-right: 4px; vertical-align: 0; }
 #boardrows .ld, #boardrows .tr { text-align: right; font-variant-numeric: tabular-nums; }
 #boardrows .tr { color: var(--text); }
 #boardrows .tr.old { color: var(--sub); }
 #boardrows .tr small { font-size: 11px; color: var(--sub); margin-left: 2px; }
 #boardrows .tr.none { color: rgba(163, 169, 176, 0.55); }
-#board .foot { padding: 4px 12px 0; font-size: 12px; color: var(--sub); border-top: 1px solid var(--line); margin-top: 3px; }
 
 /* Top centre: the realm and land under the cursor (instead of a tooltip that covers the target). */
 #hoverbar { top: var(--gap); left: 50%; transform: translateX(-50%); min-width: 300px; padding: 7px 14px 7px 12px; display: grid; grid-template-columns: auto 1fr auto; gap: 1px 10px; align-items: center; pointer-events: none; }
@@ -369,6 +372,13 @@ canvas#map.placing { cursor: crosshair; }
 
 /* ---------------------------------------------------------------- map picker (start card) */
 #mappick { margin: 0 0 18px; }
+/* Easy / Normal / Hard under the map picker */
+#diffpick { margin: -6px 0 18px; }
+#diffpick .mappick-label { font: 600 12px var(--title-font); letter-spacing: 0.18em; text-transform: uppercase; color: var(--gold); margin-bottom: 8px; }
+#diffpick .seg { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+#diffpick .seg button { min-height: 36px; justify-content: center; font: 700 14px var(--body-font); }
+#diffpick .seg button.on { border-color: var(--gold); box-shadow: inset 0 0 0 1px var(--gold-line); background: var(--btn-hover); color: #f4ecd8; }
+#diffpick .blurb { margin: 6px 0 0; font-size: 13px; color: var(--sub); }
 #mappick .mappick-label { font: 600 12px var(--title-font); letter-spacing: 0.18em; text-transform: uppercase; color: var(--gold); margin-bottom: 8px; }
 #mappick .mappick-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 #mappick .mappick-item {

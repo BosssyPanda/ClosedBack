@@ -166,9 +166,10 @@ describe('the news feed', () => {
   });
 
   it('keeps a busy ten-minute match to a few cards a minute', () => {
-    // Central Germany among many tribes: one of the busier starts (about 20 reports a minute with the
-    // OpenFront-like pace; the playtest saw 80 to 130 before it).
-    const g = new Game(map, { seed: 2, human: true });
+    // Central Germany among many tribes, on Hard (computer countries at full strength and war-minded):
+    // the busiest case the feed has to handle (about 20 reports a minute with the OpenFront-like pace;
+    // the playtest saw 80 to 130 before it). Normal is much quieter.
+    const g = new Game(map, { seed: 2, human: true, difficulty: 'hard' });
     g.handle(HUMAN, { type: 'spawn', tile: at(50.0, 10.0) });
     // The basic AI plays our realm, so it grows, fights on several borders and gets news like a player.
     g.players[HUMAN].aiControl = true;
