@@ -4,7 +4,7 @@ import {
   LONGBOW_BONUS, MAX_POSTS, MAX_SCOUTS, MAX_TILES_PER_TICK, MEDIEVAL_CAP, MEDIEVAL_CAVALRY_SPEED, MEDIEVAL_GOLD,
   MEDIEVAL_INFANTRY_LOSS, MEDIEVAL_SIEGE_FORT, MIN_POST_TROOPS, MIN_SPAWN_GAP, NEWS_CELL, NOTICE_TICKS, ONE_ONLY,
   PIGEON_RANGE, POST_DEFENCE, POST_RADIUS, RELAY_SPEED, RESEARCH, RIDER_COOLDOWN_TICKS, RIDER_SIGHT, RIDER_SPEED,
-  ROUGH_LOSS, SCOUT_GOLD, SCOUT_LINGER_TICKS, SCOUT_SIGHT, SCOUT_SIGHT_EVERY, SCOUT_SPEED, SCOUT_TROOPS, SIGNAL_RANGE,
+  HELD_LAND_SPEED, ROUGH_LOSS, SCOUT_GOLD, SCOUT_LINGER_TICKS, SCOUT_SIGHT, SCOUT_SIGHT_EVERY, SCOUT_SPEED, SCOUT_TROOPS, SIGNAL_RANGE,
   SIGNAL_TOWER_SIGHT, SPAWN_RADIUS, SPEARHEAD_PULL, START_GOLD, START_TROOPS, TICKS_PER_SECOND,
   TOWER_ALARM_COOLDOWN_TICKS, TOWER_SIGHT, TRIBE_DEFENCE, TRIBE_SPAWN_RADIUS, TRIBE_START_TROOPS, UNITS, WALLS_BONUS,
   WILD_COST, WILD_SPEED, WIN_SHARE, buildingCost, goldIncome, troopCap, troopGrowth,
@@ -667,7 +667,10 @@ export class Game {
       const att = this.players[a.attacker];
       if (!att.alive) { this.removeAttack(a); continue; }
       const def = a.target ? this.players[a.target] : null;
-      const speed = (!def ? WILD_SPEED : def.kind === 'tribe' ? (WILD_SPEED + ENEMY_SPEED) / 2 : ENEMY_SPEED) * this.unitSpeed(att, a.unit);
+      // Fast troops ride quickly through empty land; against defended land most of that lead is lost.
+      let unitSp = this.unitSpeed(att, a.unit);
+      if (def && unitSp > 1) unitSp = 1 + (unitSp - 1) * HELD_LAND_SPEED;
+      const speed = (!def ? WILD_SPEED : def.kind === 'tribe' ? (WILD_SPEED + ENEMY_SPEED) / 2 : ENEMY_SPEED) * unitSp;
       const want = Math.min(MAX_TILES_PER_TICK, Math.max(1, Math.ceil(Math.sqrt(a.heap.size) * speed)));
       const lossMult = this.unitLoss(att, a.unit);
       let got = 0, tries = want * 4, ended = false;

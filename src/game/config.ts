@@ -99,7 +99,7 @@ export interface UnitStats {
 export const UNITS: Record<UnitType, UnitStats> = {
   infantry: { name: 'Infantry', medieval: 'Men-at-arms', speed: 1, loss: 1, fort: 1, goldPer1000: 0, needs: null },
   archers: { name: 'Archers', medieval: 'Crossbowmen', speed: 1, loss: 1, fort: 1, goldPer1000: 0, needs: null },
-  cavalry: { name: 'Cavalry', medieval: 'Knights', speed: 2.2, loss: 1.1, fort: 1.6, goldPer1000: 60, needs: 'stables' },
+  cavalry: { name: 'Cavalry', medieval: 'Knights', speed: 2.2, loss: 1.25, fort: 1.6, goldPer1000: 100, needs: 'stables' },
   siege: { name: 'Siege', medieval: 'Trebuchets', speed: 0.55, loss: 1.15, fort: 0.25, goldPer1000: 90, needs: 'workshop' },
   scouts: { name: 'Scouts', medieval: 'Fast scouts', speed: 1, loss: 1, fort: 1, goldPer1000: 0, needs: null },
 };
@@ -108,6 +108,8 @@ export const MEDIEVAL_INFANTRY_LOSS = 0.85;
 export const MEDIEVAL_CAVALRY_SPEED = 2.6;
 export const MEDIEVAL_SIEGE_FORT = 0.12;
 /** Cavalry and siege struggle in rough country (when the map has terrain). */
+/** Share of a fast unit's extra speed it keeps when taking land someone defends. */
+export const HELD_LAND_SPEED = 0.35;
 export const ROUGH_LOSS: Record<UnitType, number> = { infantry: 1.15, archers: 1.15, cavalry: 1.6, siege: 1.4, scouts: 1 };
 
 /** Archer guard posts: troops you park on your own border. */

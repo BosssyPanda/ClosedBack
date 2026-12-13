@@ -30,9 +30,25 @@ function memoryOf(g: Game, id: number): Memory {
 
 /** The standard AI's habits, used for countries without a famous general. */
 const STANDARD: General = {
-  name: '', tactic: '', signature: 'fast-garrison', boldness: 0.6, send: 0.4, speed: {}, riderSpeed: 1,
+  name: '', tactic: '', signature: 'fast-garrison', boldness: 0.54, send: 0.45, speed: {}, riderSpeed: 1,
   garrisons: 1, scoutEvery: 0, favourite: 'infantry',
 };
+
+/**
+ * How hard a country pushes as the match goes on. Big wars get bolder after 20 minutes, and a
+ * country that already holds much of the map goes for the win, so long matches reach an end.
+ */
+function drive(g: Game, p: Player): { bolder: number; more: number; fronts: number } {
+  const minutes = g.tick / TICKS_PER_SECOND / 60;
+  const late = Math.min(1, Math.max(0, (minutes - 20) / 40));
+  const share = p.tiles / Math.max(1, g.map.playableTiles);
+  const leader = share > 0.3 ? Math.min(1, (share - 0.3) / 0.25) : 0;
+  return {
+    bolder: 0.12 * late + 0.2 * leader,
+    more: 0.08 * late + 0.15 * leader,
+    fronts: Math.floor(p.tiles / 12000) + (leader > 0 ? 1 : 0),
+  };
+}
 
 interface Survey {
   ownKnown: number;
@@ -160,17 +176,17 @@ function build(g: Game, p: Player, k: Knowledge, s: Survey, gen: General): void 
     const spots = s.own.filter((t) => !k.live[t] && !k.sightSources.some((src) => map.dist(src.tile, t) < 12));
     if (tryBuild(g, p, 'tower', freeSpot(g, k, spots, aim))) return;
   }
+  // Cities first while there is room: they pay for everything else (every country, general or not).
+  if (p.gold >= costs.city && ratio > 0.5 && p.counts.city < 2 + s.ownKnown / 1500) {
+    const safe = interior.filter((t) => ![...k.buildings.keys()].some((b) => map.dist(b, t) < 6));
+    if (safe.length && tryBuild(g, p, 'city', g.rng.pick(safe))) return;
+  }
   // Garrisons on the border with other countries.
   const wantGarrisons = Math.min(12, Math.floor((s.ownKnown / 1200) * gen.garrisons) + (gen.garrisons > 1 ? 1 : 0));
   if (countries.length && p.gold >= costs.garrison && p.counts.garrison < wantGarrisons) {
     const [, e] = countries[g.rng.int(countries.length)];
     const front = e.tiles[g.rng.int(e.tiles.length)];
     if (tryBuild(g, p, 'garrison', freeSpot(g, k, s.own, front, 2, 8))) return;
-  }
-  // Cities where it is safe (not too many: a map full of cities is hard to read).
-  if (p.gold >= costs.city && ratio > 0.6 && p.counts.city < 2 + s.ownKnown / 1500) {
-    const safe = interior.filter((t) => ![...k.buildings.keys()].some((b) => map.dist(b, t) < 6));
-    if (safe.length) tryBuild(g, p, 'city', g.rng.pick(safe));
   }
 }
 
@@ -217,15 +233,15 @@ function scout(g: Game, p: Player, _k: Knowledge, s: Survey, gen: General, mem: 
 
 // ------------------------------------------------------------------ fighting
 
-function pickUnit(g: Game, p: Player, k: Knowledge, gen: General, target: number, tile: number, troops: number): UnitType {
+function pickUnit(g: Game, p: Player, k: Knowledge, _gen: General, target: number, tile: number, troops: number): UnitType {
   const affordable = (u: UnitType) => g.canUse(p, u) && p.gold >= g.unitGold(u, troops) + 200;
   if (target !== 0 && g.players[target].kind !== 'tribe' && affordable('siege')) {
     for (const [bt, b] of k.buildings) {
       if (b.owner === target && (b.type === 'garrison' || b.type === 'city') && g.map.dist(bt, tile) < 10) return 'siege';
     }
   }
-  if (gen.favourite !== 'infantry' && affordable(gen.favourite)) return gen.favourite;
-  if (target === 0 && affordable('cavalry') && p.gold > 3000) return 'cavalry';
+  // A general's favourite troops are kept for his signature move (see fight), so they stay special.
+  if (target === 0 && affordable('cavalry') && p.gold > 6000) return 'cavalry';
   return 'infantry';
 }
 
@@ -251,7 +267,10 @@ function blindSpot(g: Game, k: Knowledge, enemy: number, tiles: number[]): numbe
 function fight(g: Game, p: Player, k: Knowledge, s: Survey, gen: General, mem: Memory): void {
   const ratio = p.troops / g.cap(p);
   const running: Attack[] = g.attacksBy(p.id);
-  const maxRunning = gen.signature === 'raids' && p.general ? 3 : 2;
+  const push = drive(g, p);
+  const maxRunning = (gen.signature === 'raids' && p.general ? 3 : 2) + Math.min(3, push.fronts);
+  const boldness = Math.max(0.3, gen.boldness - push.bolder);
+  const send = Math.min(0.65, gen.send + push.more);
 
   // Alexander's hammer blow lands a few seconds after the pinning attack.
   if (mem.anvil && g.tick >= mem.anvil.tick) {
@@ -261,7 +280,7 @@ function fight(g: Game, p: Player, k: Knowledge, s: Survey, gen: General, mem: M
     if (e && e.tiles.length) {
       let best = e.tiles[0], bestD = -1;
       for (const t of e.tiles) { const d = g.map.dist(t, plan.pin); if (d > bestD) { bestD = d; best = t; } }
-      attack(g, p, k, gen, best, Math.min(0.6, gen.send * 1.2), 'cavalry');
+      attack(g, p, k, gen, best, Math.min(0.6, send * 0.55), 'cavalry');
       return;
     }
   }
@@ -297,7 +316,7 @@ function fight(g: Game, p: Player, k: Knowledge, s: Survey, gen: General, mem: M
   for (const [id, e] of s.enemies) {
     if (running.some((a) => a.target === id)) continue;
     const tribe = g.players[id].kind === 'tribe';
-    if (!tribe && ratio < gen.boldness) continue;
+    if (!tribe && ratio < boldness) continue;
     if (tribe && ratio < 0.45) continue;
     const sc = (tribe ? 1000 : 0) + e.count;
     if (sc > score) { score = sc; pick = id; }
@@ -306,29 +325,29 @@ function fight(g: Game, p: Player, k: Knowledge, s: Survey, gen: General, mem: M
   const e = s.enemies.get(pick)!;
   const tribe = g.players[pick].kind === 'tribe';
   if (!p.general || tribe) {
-    attack(g, p, k, gen, g.rng.pick(e.tiles), tribe ? 0.35 : gen.send);
+    attack(g, p, k, gen, g.rng.pick(e.tiles), tribe ? 0.35 : send);
     return;
   }
   switch (gen.signature) {
     case 'hammer-anvil': {
       // Pin with infantry, then strike the far side with cavalry a few seconds later.
       const pin = g.rng.pick(e.tiles);
-      attack(g, p, k, gen, pin, gen.send * 0.5, 'infantry');
-      mem.anvil = { enemy: pick, tick: g.tick + 40, pin };
+      attack(g, p, k, gen, pin, send * 0.3, 'infantry');
+      mem.anvil = { enemy: pick, tick: g.tick + 60, pin };
       return;
     }
     case 'deception':
-      attack(g, p, k, gen, blindSpot(g, k, pick, e.tiles), gen.send);
+      attack(g, p, k, gen, blindSpot(g, k, pick, e.tiles), send);
       return;
     case 'raids': {
       // Lightning raids: small, fast, and on more than one front.
       const others = [...s.enemies.keys()].filter((id) => !running.some((a) => a.target === id));
       const id = others.length > 1 ? g.rng.pick(others) : pick;
-      attack(g, p, k, gen, g.rng.pick(s.enemies.get(id)!.tiles), gen.send, 'cavalry');
+      attack(g, p, k, gen, g.rng.pick(s.enemies.get(id)!.tiles), send, 'cavalry');
       return;
     }
     default:
-      attack(g, p, k, gen, g.rng.pick(e.tiles), gen.send);
+      attack(g, p, k, gen, g.rng.pick(e.tiles), send);
   }
 }
 
