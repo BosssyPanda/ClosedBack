@@ -12,6 +12,8 @@ const SESSION_KEY = 'closedback.session';
 
 /** Where the game server is: ?server=wss://… or VITE_SERVER_URL, else the site that served this page. */
 export function serverUrl(): string | null {
+  // Solo-only builds (the playable Claude artifact has no game server behind it) hide "Play with friends".
+  if (import.meta.env.VITE_SOLO_ONLY) return null;
   const q = new URLSearchParams(location.search).get('server');
   if (q && /^wss?:\/\//.test(q)) return q;
   const env = import.meta.env.VITE_SERVER_URL as string | undefined;
