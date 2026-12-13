@@ -1,8 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import { Game, Player } from '../src/game/game';
 import {
-  CROSSBOW_DEFENCE, DEFAULT_MATCH_MINUTES, GARRISON_DEFENCE, MATCH_MINUTES, POST_DEFENCE, RESEARCH, RETREAT_KEEP, ROUGH_LOSS, SCOUT_LINGER_TICKS, SIGNAL_TOWER_SIGHT, TOWER_SIGHT,
-  UNITS, buildingCost,
+  CROSSBOW_DEFENCE, DEFAULT_MATCH_MINUTES, GARRISON_DEFENCE, MATCH_MINUTES, POST_DEFENCE, RESEARCH, RETREAT_KEEP, SCOUT_LINGER_TICKS, SIGNAL_TOWER_SIGHT, TOWER_SIGHT,
+  GARRISON_SLOW, START_TROOPS, UNITS, buildingCost,
 } from '../src/game/config';
 import { GROUND } from '../src/game/map';
 import { viewFor } from '../src/game/session';
@@ -12,7 +12,7 @@ import { at, map } from './helpers';
 const HUMAN = 1;
 const run = (g: Game, ticks: number) => { for (let i = 0; i < ticks; i++) g.step(); };
 /** Extra cost of attacking over forest, hills or mountains (the map's real ground). */
-const rough = (t: number, u: UnitType) => ([GROUND.FOREST, GROUND.HILLS, GROUND.MOUNTAINS] as number[]).includes(map.ground[t]) ? ROUGH_LOSS[u] : 1;
+const rough = (_t: number, _u: UnitType) => 1; // ground now counts in the attack itself (OpenFront terrain), not in defenceAt
 
 /** A fresh solo match with our capital in central Gaul. */
 function solo(seed = 1, lat = 47, lon = 2): { g: Game; me: Player } {
@@ -23,6 +23,7 @@ function solo(seed = 1, lat = 47, lon = 2): { g: Game; me: Player } {
 
 /** Grows our land into the empty land around us, so there is room to build. */
 function grow(g: Game, me: Player): void {
+  me.troops = Math.max(me.troops, 40000);
   g.handle(HUMAN, { type: 'attack', tile: borderTileOf(g, me, 'wild'), ratio: 0.5 });
   run(g, 150);
 }
@@ -54,38 +55,41 @@ function borderTileOf(g: Game, me: Player, kind: Player['kind'] | 'wild'): numbe
 }
 
 describe('early game', () => {
-  it('a new player can afford a city in about a minute and attack right away', () => {
+  it('a new player starts as in OpenFront: 2,500 troops, no gold, 1,000 gold a second, first city after about two minutes', () => {
     const { g, me } = solo(4);
-    expect(me.troops).toBeGreaterThanOrEqual(8000);
-    run(g, 150);
-    // Gold is scarce (OpenFront-like pace, Cindy 13 Dec): the first new city takes about a minute.
-    expect(me.gold).toBeLessThan(buildingCost('city', me.counts.city));
+    expect(me.troops).toBe(START_TROOPS);
+    expect(me.gold).toBe(0);
+    run(g, 100);
+    expect(me.gold).toBeCloseTo(10000, -1);
+    // Troops grow fast while the army is small (OpenFront's growth curve).
+    expect(me.troops).toBeGreaterThan(5000);
 
-    // At 15 s: half the army settles empty land.
+    // At 10 s: half the army settles empty land.
     const before = me.tiles;
     g.handle(HUMAN, { type: 'attack', tile: borderTileOf(g, me, 'wild'), ratio: 0.5 });
-    run(g, 300);
-    expect(me.tiles - before).toBeGreaterThan(150);
+    run(g, 200);
+    expect(me.tiles - before).toBeGreaterThan(60);
 
-    // By 60 s the army has regrown enough for a real attack on a tribe next door.
-    run(g, 150);
-    expect(g.tick).toBeLessThanOrEqual(610);
-    expect(me.troops).toBeGreaterThan(9000);
-    run(g, 50);
-    expect(me.gold).toBeGreaterThanOrEqual(buildingCost('city', me.counts.city)); // by 65 s
+    // The first new city (125,000 gold) after about two minutes of income.
+    run(g, 900); // 2:00
+    expect(me.gold).toBeLessThan(buildingCost('city', 0));
+    run(g, 60);
+    expect(me.gold).toBeGreaterThanOrEqual(buildingCost('city', 0));
+    expect(g.costs(me).city).toBe(125_000); // the capital's own city is free and does not count
+
+    // A real attack on a tribe next door.
     let tribeTile = borderTileOf(g, me, 'tribe');
-    for (let i = 0; tribeTile < 0 && i < 6; i++) {
-      g.handle(HUMAN, { type: 'attack', tile: borderTileOf(g, me, 'wild'), ratio: 0.4 });
+    for (let i = 0; tribeTile < 0 && i < 8; i++) {
+      g.handle(HUMAN, { type: 'attack', tile: borderTileOf(g, me, 'wild'), ratio: 0.5 });
       run(g, 100);
       tribeTile = borderTileOf(g, me, 'tribe');
     }
     expect(tribeTile).toBeGreaterThanOrEqual(0);
     const tribe = g.players[g.owner[tribeTile]];
     const tribeTiles = tribe.tiles;
-    g.handle(HUMAN, { type: 'attack', tile: tribeTile, ratio: 0.5 });
+    g.handle(HUMAN, { type: 'attack', tile: tribeTile, ratio: 0.6 });
     run(g, 200);
-    // Tribes fold quickly: half our army takes most of a small tribe.
-    expect(tribe.tiles).toBeLessThan(tribeTiles * 0.5);
+    expect(tribeTiles - tribe.tiles).toBeGreaterThan(40);
   });
 });
 
@@ -101,17 +105,17 @@ describe('troop types', () => {
       if (unit === 'cavalry') {
         g.handle(HUMAN, { type: 'attack', tile: target, ratio: 0.3, unit });
         expect(g.attacksBy(HUMAN).length).toBe(0); // no stables yet
-        me.gold = 5000;
+        me.gold = 1e6;
         g.handle(HUMAN, { type: 'build', tile: inner(g, me), building: 'stables' });
         expect(me.counts.stables).toBe(1);
         g.handle(HUMAN, { type: 'build', tile: inner(g, me), building: 'stables' });
         expect(me.counts.stables).toBe(1); // one is enough
       }
-      me.gold = 5000;
+      me.gold = 1e6;
       const troops = Math.floor(me.troops * 0.3);
       g.handle(HUMAN, { type: 'attack', tile: target, ratio: 0.3, unit });
       expect(g.attacksBy(HUMAN)[0].unit).toBe(unit);
-      expect(5000 - me.gold).toBeCloseTo((troops / 1000) * UNITS[unit].goldPer1000, 0);
+      expect(1e6 - me.gold).toBeCloseTo((troops / 1000) * UNITS[unit].goldPer1000, 0);
       const start = me.tiles;
       run(g, 30);
       results[unit] = me.tiles - start;
@@ -129,7 +133,9 @@ describe('troop types', () => {
     const enemy = g.players.find((p) => p && p.kind === 'country')!;
     const near = (u: UnitType) => g.defenceAt(spot, HUMAN, u, enemy).mult / rough(spot, u);
     expect(near('infantry')).toBeCloseTo(GARRISON_DEFENCE, 5);
-    expect(near('siege')).toBeLessThan(1.25);
+    // As OpenFront's defense post: attackers also move 3 times slower there.
+    expect(g.defenceAt(spot, HUMAN, 'infantry', enemy).slow).toBe(GARRISON_SLOW);
+    expect(near('siege')).toBeLessThan(GARRISON_DEFENCE / 2);
     expect(near('cavalry')).toBeGreaterThan(GARRISON_DEFENCE);
     // Stone walls make it stronger still.
     me.done.add('walls');
@@ -164,8 +170,9 @@ describe('troop types', () => {
   });
 
   it('scouts show the land around them live, then go home', () => {
-    const { g } = solo(5);
+    const { g, me } = solo(5);
     run(g, 10);
+    me.gold = 1e5;
     const far = at(47, 9); // the Alps, well outside our sight
     const k = g.knowledge.get(HUMAN)!;
     expect(k.live[far]).toBe(0);
@@ -191,10 +198,12 @@ describe('troop types', () => {
     run(g, 10);
     const rome = g.players.find((p) => p && p.name === 'Rome')!;
     rome.gold = 1e5;
+    map.forRadius(rome.capital, 6, (t) => { if (g.owner[t] === 0) g.claimTile(t, rome.id); });
     let spot = -1;
     map.forRadius(rome.capital, 4, (t) => { if (spot < 0 && g.owner[t] === rome.id && map.dist(t, rome.capital) >= 4) spot = t; });
     g.handle(rome.id, { type: 'build', tile: spot, building: 'garrison' });
     expect(rome.counts.garrison).toBe(1);
+    g.players[HUMAN].gold = 1e5;
     g.handle(HUMAN, { type: 'scout', tile: spot });
     run(g, 600);
     expect(g.scoutsOf(HUMAN).length).toBe(0);
@@ -206,19 +215,19 @@ describe('research', () => {
   it('gold buys the medieval era after a wait, with stronger troops and signal towers', () => {
     const { g, me } = solo(6);
     grow(g, me);
-    me.gold = 1e5;
+    me.gold = 1e6;
     g.handle(HUMAN, { type: 'research', item: 'castles' });
     expect(me.research).toBeNull(); // medieval upgrades need the medieval era
-    // The era opens late in the match (around minute 8, done around minute 10).
+    // The era opens mid-match (minute 5 with OpenFront's pace, done around minute 6).
     g.handle(HUMAN, { type: 'research', item: 'medieval' });
     expect(me.research).toBeNull();
-    expect(me.toast).toMatch(/minute 8/);
-    expect(RESEARCH.medieval.after! * 60 + RESEARCH.medieval.seconds).toBeGreaterThanOrEqual(9 * 60);
-    expect(RESEARCH.medieval.after! * 60 + RESEARCH.medieval.seconds).toBeLessThanOrEqual(11 * 60);
+    expect(me.toast).toMatch(/minute 5/);
+    expect(RESEARCH.medieval.after! * 60 + RESEARCH.medieval.seconds).toBeGreaterThanOrEqual(5 * 60);
+    expect(RESEARCH.medieval.after! * 60 + RESEARCH.medieval.seconds).toBeLessThanOrEqual(7 * 60);
     g.tick = RESEARCH.medieval.after! * 600; // skip ahead to when the era opens
     g.handle(HUMAN, { type: 'research', item: 'medieval' });
     expect(me.research?.item).toBe('medieval');
-    expect(1e5 - me.gold).toBe(RESEARCH.medieval.gold);
+    expect(1e6 - me.gold).toBe(RESEARCH.medieval.gold);
     g.handle(HUMAN, { type: 'research', item: 'iron' });
     expect(me.research?.item).toBe('medieval'); // one at a time
     g.handle(HUMAN, { type: 'build', tile: inner(g, me), building: 'tower' });
@@ -301,34 +310,55 @@ describe('generals', () => {
   }, 60000);
 });
 
-describe('spearhead marches', () => {
-  it('an attack drives a column toward the spot it was sent to', () => {
+describe('attack fronts', () => {
+  it('an attack rolls forward along the whole shared border, as in OpenFront', () => {
     const { g, me } = solo(10);
     run(g, 5);
-    // Send a march at empty land far to the east of our capital.
+    // Send a march at empty land east of our capital.
     const cx = map.x(me.capital), cy = map.y(me.capital);
     let target = -1;
     for (let dx = 40; dx > 10 && target < 0; dx--) {
       const t = map.tile(cx + dx, cy);
       if (map.isLand(t) && g.owner[t] === 0) target = t;
     }
-    const border = borderTileOf(g, me, 'wild');
-    me.troops = 60000; // still marching when we look at the screen below
+    expect(target).toBeGreaterThanOrEqual(0);
+    me.troops = 60000;
     g.handle(HUMAN, { type: 'attack', tile: target, ratio: 0.5 });
-    expect(border).toBeGreaterThanOrEqual(0);
     const a = g.attacksBy(HUMAN)[0];
-    const startD = map.dist(me.capital, target);
-    run(g, 80); // marches are slow (halved 13 Dec): 8 s
-    // The head of the march has covered most of the way, far more than the march widened.
+    const sides = { east: 0, west: 0, north: 0, south: 0 };
+    const orig = g.claimTile.bind(g);
+    g.claimTile = (t, o) => {
+      if (o === HUMAN) {
+        const dx = map.x(t) - cx, dy = map.y(t) - cy;
+        if (Math.abs(dx) >= Math.abs(dy)) sides[dx > 0 ? 'east' : 'west']++;
+        else sides[dy > 0 ? 'south' : 'north']++;
+      }
+      orig(t, o);
+    };
+    run(g, 20);
+    // Every side gains land, not just the side that was clicked.
+    for (const n of Object.values(sides)) expect(n).toBeGreaterThan(3);
+    // The screen still gets the march and the head nearest the clicked spot.
     expect(a.tip).toBeGreaterThanOrEqual(0);
-    expect(map.dist(a.tip, target)).toBeLessThan(startD * 0.6);
-    const view = viewFor(g, HUMAN);
-    expect(view.me.attacks[0].tip).toBe(a.tip);
+    expect(viewFor(g, HUMAN).me.attacks[0].tip).toBe(a.tip);
+  });
+
+  it('a longer front moves faster (OpenFront: speed grows with the border)', () => {
+    const { g, me } = solo(10);
+    run(g, 5);
+    const enemy = g.players.find((p) => p && p.kind === 'country')!;
+    const t = borderTileOf(g, me, 'wild');
+    expect(g.fight(t, me, null, 5000, 'infantry', 40).time).toBeCloseTo(g.fight(t, me, null, 5000, 'infantry', 10).time / 4, 9);
+    // Against a realm: more troops in the march than the defender has means faster and cheaper.
+    enemy.troops = 20000;
+    const strong = g.fight(t, me, enemy, 40000, 'infantry', 10), weak = g.fight(t, me, enemy, 5000, 'infantry', 10);
+    expect(strong.time).toBeLessThan(weak.time);
+    expect(strong.loss).toBeLessThan(weak.loss);
   });
 });
 
 describe('ground', () => {
-  it('forests, hills and mountains cost attackers more, cavalry most of all', () => {
+  it('forests, hills and mountains cost attackers more and take longer, cavalry suffers most', () => {
     const { g } = solo(11);
     const enemy = g.players.find((p) => p && p.kind === 'country')!;
     let hill = -1, plain = -1;
@@ -339,9 +369,11 @@ describe('ground', () => {
     }
     expect(hill).toBeGreaterThanOrEqual(0);
     expect(plain).toBeGreaterThanOrEqual(0);
-    const at = (t: number, u: UnitType) => g.defenceAt(t, 0, u, enemy).mult;
-    expect(at(hill, 'infantry')).toBeGreaterThan(at(plain, 'infantry'));
-    expect(at(hill, 'cavalry') / at(plain, 'cavalry')).toBeGreaterThan(at(hill, 'infantry') / at(plain, 'infantry'));
+    const f = (t: number, u: UnitType) => g.fight(t, enemy, null, 10000, u, 10);
+    expect(f(hill, 'infantry').loss).toBeGreaterThan(f(plain, 'infantry').loss);
+    // Small parties are slowed by rough ground (big armies cross empty land at the top speed anyway).
+    expect(g.fight(hill, enemy, null, 300, 'infantry', 10).time).toBeGreaterThan(g.fight(plain, enemy, null, 300, 'infantry', 10).time);
+    expect(f(hill, 'cavalry').loss / f(plain, 'cavalry').loss).toBeGreaterThan(f(hill, 'infantry').loss / f(plain, 'infantry').loss);
   });
 });
 
@@ -376,9 +408,10 @@ describe('match clock', () => {
 });
 
 describe('orders', () => {
-  it('a second click with the same troops turns the march toward the new spot', () => {
+  it('a second click on the same land adds troops to the march (OpenFront merges them)', () => {
     const { g, me } = solo(21);
     run(g, 5);
+    me.troops = 40000;
     const cx = map.x(me.capital), cy = map.y(me.capital);
     const wildAt = (dx: number) => {
       for (let d = dx; Math.abs(d) > 8; d -= Math.sign(dx)) {
@@ -391,16 +424,13 @@ describe('orders', () => {
     expect(east).toBeGreaterThanOrEqual(0);
     expect(west).toBeGreaterThanOrEqual(0);
     g.handle(HUMAN, { type: 'attack', tile: east, ratio: 0.5, expect: 0 });
-    run(g, 10);
+    run(g, 2);
+    const first = g.attacksBy(HUMAN)[0].troops, home = me.troops;
     g.handle(HUMAN, { type: 'attack', tile: west, ratio: 0.2, expect: 0 });
     const a = g.attacksBy(HUMAN);
     expect(a.length).toBe(1);
     expect(a[0].focus).toBe(west);
-    let westTaken = 0;
-    const orig = g.claimTile.bind(g);
-    g.claimTile = (t, o) => { if (o === HUMAN && map.x(t) < cx - 4) westTaken++; orig(t, o); };
-    run(g, 40);
-    expect(westTaken).toBeGreaterThan(50);
+    expect(a[0].troops).toBeCloseTo(first + Math.floor(home * 0.2), 5);
   });
 
   it('a march can be pulled back: it stops and most of its troops come home', () => {
@@ -416,7 +446,9 @@ describe('orders', () => {
     expect(g.attacksBy(HUMAN).length).toBe(1);
     g.handle(HUMAN, { type: 'retreat', attack: a.id });
     expect(g.attacksBy(HUMAN).length).toBe(0);
-    expect(me.troops).toBeCloseTo(before + Math.floor(marching * RETREAT_KEEP), 5);
+    // From empty land every troop comes home (OpenFront); from a realm, RETREAT_KEEP of them.
+    expect(me.troops).toBeCloseTo(before + Math.floor(marching), 5);
+    expect(RETREAT_KEEP).toBe(0.75);
   });
 
   it('an order goes against the owner the player saw, never one it could not know about', () => {

@@ -36,6 +36,9 @@ function memoryOf(g: Game, id: number): Memory {
   return m;
 }
 
+/** OpenFront's nations keep 10-20% of their troop cap at home when they take empty land or tribes. */
+const EXPAND_KEEP = 0.15;
+
 /** The standard AI's habits, used for countries without a famous general. */
 const STANDARD: General = {
   name: '', tactic: '', signature: 'fast-garrison', boldness: 0.54, send: 0.45, speed: {}, riderSpeed: 1,
@@ -130,7 +133,7 @@ function research(g: Game, p: Player, gen: General): void {
   if (p.research) return;
   const minute = g.tick / TICKS_PER_SECOND / 60;
   const eraOpen = minute >= (RESEARCH.medieval.after ?? 0);
-  if (p.era === 0 && eraOpen && p.tiles > 300 && p.gold >= RESEARCH.medieval.gold + 800) {
+  if (p.era === 0 && eraOpen && p.tiles > 300 && p.gold >= RESEARCH.medieval.gold + 20_000) {
     g.handle(p.id, { type: 'research', item: 'medieval' });
     return;
   }
@@ -139,7 +142,7 @@ function research(g: Game, p: Player, gen: General): void {
     const r = RESEARCH[item];
     if (p.done.has(item) || r.era > p.era) continue;
     // Save up for the medieval era once it is near.
-    const reserve = p.era === 0 && minute > (RESEARCH.medieval.after ?? 0) - 1.5 && p.tiles > 260 ? RESEARCH.medieval.gold : 1500;
+    const reserve = p.era === 0 && minute > (RESEARCH.medieval.after ?? 0) - 1.5 && p.tiles > 260 ? RESEARCH.medieval.gold : 30_000;
     if (p.gold >= r.gold + reserve) g.handle(p.id, { type: 'research', item });
     return;
   }
@@ -171,7 +174,7 @@ function build(g: Game, p: Player, k: Knowledge, s: Survey, gen: General): void 
   // Save up for the medieval era in the last minute and a half before it opens.
   const minute = g.tick / TICKS_PER_SECOND / 60;
   const opens = RESEARCH.medieval.after ?? 0;
-  if (p.era === 0 && !p.research && p.tiles > 260 && minute >= opens - 1.5 && p.gold < RESEARCH.medieval.gold + 800) return;
+  if (p.era === 0 && !p.research && p.tiles > 260 && minute >= opens - 1.5 && p.gold < RESEARCH.medieval.gold + 20_000) return;
   const ratio = p.troops / g.cap(p);
   const countries = [...s.enemies].filter(([id]) => g.players[id].kind !== 'tribe');
   const interior = s.own.filter((t) => k.live[t]);
@@ -185,7 +188,7 @@ function build(g: Game, p: Player, k: Knowledge, s: Survey, gen: General): void 
   if (p.counts.stables === 0 && p.gold >= costs.stables && (gen.favourite === 'cavalry' || p.tiles > 260)) {
     if (tryBuild(g, p, 'stables', freeSpot(g, k, interior, p.capital, 3))) return;
   }
-  if (p.counts.workshop === 0 && p.gold >= costs.workshop + 500 && countries.length && p.tiles > 300) {
+  if (p.counts.workshop === 0 && p.gold >= costs.workshop + 25_000 && countries.length && p.tiles > 300) {
     if (tryBuild(g, p, 'workshop', freeSpot(g, k, interior, p.capital, 3))) return;
   }
   // Watchtowers where we have been hurt.
@@ -249,14 +252,14 @@ function scout(g: Game, p: Player, _k: Knowledge, s: Survey, gen: General, mem: 
 // ------------------------------------------------------------------ fighting
 
 function pickUnit(g: Game, p: Player, k: Knowledge, _gen: General, target: number, tile: number, troops: number): UnitType {
-  const affordable = (u: UnitType) => g.canUse(p, u) && p.gold >= g.unitGold(u, troops) + 200;
+  const affordable = (u: UnitType) => g.canUse(p, u) && p.gold >= g.unitGold(u, troops) + 5_000;
   if (target !== 0 && g.players[target].kind !== 'tribe' && affordable('siege')) {
     for (const [bt, b] of k.buildings) {
       if (b.owner === target && (b.type === 'garrison' || b.type === 'city') && g.map.dist(bt, tile) < 10) return 'siege';
     }
   }
   // A general's favourite troops are kept for his signature move (see fight), so they stay special.
-  if (target === 0 && affordable('cavalry') && p.gold > 6000) return 'cavalry';
+  if (target === 0 && affordable('cavalry') && p.gold > 150_000) return 'cavalry';
   return 'infantry';
 }
 
@@ -348,9 +351,10 @@ function fight(g: Game, p: Player, k: Knowledge, s: Survey, gen: General, mem: M
 
   if (running.length >= maxRunning) return;
 
-  // Grow into empty land (unless our news of empty land just proved old).
-  if (s.wild.length && ratio > 0.35 && !running.some((a) => a.target === 0) && g.tick >= mem.noWildUntil) {
-    if (attack(g, p, k, gen, g.rng.pick(s.wild), 0.35)) return;
+  // Grow into empty land (unless our news of empty land just proved old). As OpenFront's nations:
+  // once troops reach half the cap, send all but EXPAND_KEEP of the cap.
+  if (s.wild.length && ratio >= 0.5 && !running.some((a) => a.target === 0) && g.tick >= mem.noWildUntil) {
+    if (attack(g, p, k, gen, g.rng.pick(s.wild), 1 - EXPAND_KEEP / ratio)) return;
     mem.noWildUntil = g.tick + 30 * TICKS_PER_SECOND;
   }
   // Standard revenge.
@@ -387,8 +391,10 @@ function strike(g: Game, p: Player, k: Knowledge, s: Survey, gen: General, mem: 
   const e = s.enemies.get(pick)!;
   const tribe = g.players[pick].kind === 'tribe';
   // Generals show their style from the first minute: against tribes too, half the time.
-  if (!p.general || (tribe && g.rng.next() < 0.5)) return attack(g, p, k, gen, g.rng.pick(e.tiles), tribe ? 0.35 : send);
-  if (tribe) send = 0.35;
+  const ratio = p.troops / g.cap(p);
+  const tribeSend = Math.max(0.2, 1 - EXPAND_KEEP / Math.max(0.01, ratio));
+  if (!p.general || (tribe && g.rng.next() < 0.5)) return attack(g, p, k, gen, g.rng.pick(e.tiles), tribe ? tribeSend : send);
+  if (tribe) send = tribeSend;
   switch (gen.signature) {
     case 'hammer-anvil': {
       // Pin with infantry, then strike the far side with cavalry a few seconds later.
@@ -427,7 +433,7 @@ function seafare(g: Game, p: Player, k: Knowledge, s: Survey, gen: General, mem:
   if (!ports.length) {
     if (g.tick - mem.lastPortTry < 20 * TICKS_PER_SECOND) return;
     mem.lastPortTry = g.tick;
-    if (p.gold < g.costs(p).port + (boxed ? 0 : 1500)) return;
+    if (p.gold < g.costs(p).port + (boxed ? 0 : 50_000)) return;
     // A coast tile on open sea (not a lake), near the capital and clear of other buildings.
     const spots: number[] = [];
     const w = map.width;

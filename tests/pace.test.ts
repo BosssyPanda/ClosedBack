@@ -7,12 +7,14 @@ import { writeFileSync } from 'node:fs';
 import { Game, Player } from '../src/game/game';
 import { GameMap } from '../src/game/map';
 import { loadMap } from '../src/map';
-import { TICKS_PER_SECOND, buildingCost } from '../src/game/config';
+import { TICKS_PER_SECOND } from '../src/game/config';
 
 const MAP = process.env.PACE_MAP ?? 'europe';
 const SEEDS = Number(process.env.PACE_SEEDS ?? 3);
 const LIMIT_MIN = Number(process.env.PACE_MINUTES ?? 30);
-const MARKS = [0.5, 1, 2, 3, 5, 8, 10, 15, 20, 25, 30, 45, 60].filter((m) => m <= LIMIT_MIN);
+const MARKS = [0.5, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 15, 20, 25, 30, 45, 60].filter((m) => m <= LIMIT_MIN);
+/** Cindy's winning OpenFront match (Europe, Medium, v0.37.5, 13 Dec 2026): her share of the land by minute. */
+const OPENFRONT_CINDY: Record<number, number> = { 0.5: 0.25, 1: 0.57, 2: 1.28, 3: 2.47, 4: 4.81, 5: 7.03, 6: 9.89, 7: 15.8, 8: 21.7, 9: 28.5, 10: 39.0, 11: 46.9, 12: 73.3 };
 
 interface Track { earned: number; lastGold: number; firstCity: number; firstAfford: number; medieval: number; maxGain1s: number; tiles1sAgo: number }
 
@@ -45,8 +47,8 @@ describe.runIf(process.env.PACE)(`pace on ${MAP}`, () => {
           const t = tr(p);
           if (p.gold > t.lastGold) t.earned += p.gold - t.lastGold;
           t.lastGold = p.gold;
-          if (t.firstAfford < 0 && p.gold >= buildingCost('city', p.counts.city)) t.firstAfford = g.tick;
-          if (t.firstCity < 0 && p.counts.city >= 2) t.firstCity = g.tick;
+          if (t.firstAfford < 0 && p.gold >= g.costs(p).city) t.firstAfford = g.tick;
+          if (t.firstCity < 0 && g.paidCities(p) >= 1) t.firstCity = g.tick;
           if (t.medieval < 0 && p.era >= 1) t.medieval = g.tick;
           if (g.tick % TICKS_PER_SECOND === 0) {
             t.maxGain1s = Math.max(t.maxGain1s, p.tiles - t.tiles1sAgo);
@@ -62,7 +64,8 @@ describe.runIf(process.env.PACE)(`pace on ${MAP}`, () => {
           const countries = g.players.filter((p) => p && p.alive && p.kind === 'country');
           const tribesLeft = g.players.filter((p) => p && p.alive && p.kind === 'tribe').length;
           const wild = map.playableTiles - g.players.reduce((s, p) => s + (p && p.alive ? p.tiles : 0), 0);
-          rows.push(`  ${min}m  lead ${lead.name} ${desc(lead)}\n        you ${me.alive ? desc(me) : 'OUT'} | countries alive ${countries.length}, tribes ${tribesLeft}, wild ${((wild / map.playableTiles) * 100).toFixed(0)}%`);
+          const of = OPENFRONT_CINDY[min] !== undefined ? ` | Cindy in OpenFront ${OPENFRONT_CINDY[min]}%` : '';
+          rows.push(`  ${min}m  lead ${lead.name} ${desc(lead)}\n        you ${me.alive ? desc(me) : 'OUT'} | countries alive ${countries.length}, tribes ${tribesLeft}, wild ${((wild / map.playableTiles) * 100).toFixed(0)}%${of}`);
         }
       }
       const s = (tick: number) => (tick < 0 ? 'never' : `${(tick / TICKS_PER_SECOND).toFixed(0)} s`);

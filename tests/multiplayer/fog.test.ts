@@ -88,7 +88,9 @@ describe('multiplayer fog of war', () => {
         const o = s.owner[t];
         if (o && o !== ids[i] && ids.includes(o) && s.time[t] === g.tick && !s.live[t]) freshHidden++;
       }
-      expect(freshHidden).toBeLessThan(25); // only the 2-tile edge of our own marches can be fresh outside sight
+      // Only the 2-tile edge of our own marches can be fresh outside sight (OpenFront-style marches
+      // roll along the whole border, so that edge is longer than a column's).
+      expect(freshHidden).toBeLessThan(60);
     }
   }, 240000);
 

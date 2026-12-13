@@ -179,6 +179,8 @@ export class Referee {
   private starts: number[] = [];
   private startOf = new Map<number, number>();
   counts = { live: 0, march: 0, rider: 0, start: 0, tiles: 0, humanVsHuman: 0, seen: 0 };
+  /** "id:tile:tick" for land a player's troops looked at when an order found old news (Game.looked). */
+  private lookedAt = new Set<string>();
 
   constructor(readonly g: Game, readonly players: number[]) {
     this.truth = new TruthLog(g);
@@ -194,6 +196,7 @@ export class Referee {
   /** Call after each room tick (and after anything that may change sight). */
   record(): void {
     const g = this.g;
+    for (const [id, tiles] of g.looked) for (const t of tiles) this.lookedAt.add(`${id}:${t}:${g.tick}`);
     for (const id of this.players) {
       const h = this.liveHistory.get(id)!;
       const mask = g.knowledge.get(id)!.live;
@@ -244,7 +247,7 @@ export class Referee {
       expect(owner, `player ${id} tile ${t}: wrong owner for tick ${time}`).toBe(this.truth.ownerAt(t, time));
       if (time === 0 && this.starts.some((s) => g.map.dist(s, t) <= SPAWN_RADIUS + 1)) { this.counts.start++; continue; }
       if (this.liveAt(id, time)[t] || this.liveAt(id, time - 1)[t]) { this.counts.live++; continue; }
-      if (this.claimedNear(id, t, time)) { this.counts.march++; continue; }
+      if (this.claimedNear(id, t, time) || this.lookedAt.has(`${id}:${t}:${time}`)) { this.counts.march++; continue; }
       const r = (this.delivered.get(id) ?? []).find((x) => x.departTick === time && x.arriveTick <= now && x.snapTiles.includes(t));
       expect(r, `player ${id} tile ${t} (owner ${owner}, news from tick ${time}, sent at ${now}) has no reason to be known`).toBeDefined();
       this.counts.rider++;

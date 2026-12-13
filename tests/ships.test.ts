@@ -20,7 +20,7 @@ function onChannel(seed = 1): { g: Game; me: Player } {
   g.handle(HUMAN, { type: 'spawn', tile: at(50.4, 1.9) });
   const me = g.players[HUMAN];
   me.troops = 30000;
-  me.gold = 20000;
+  me.gold = 1e6;
   // Grow a little, so there is room for a port away from the capital.
   let wild = -1;
   for (let t = 0; t < map.size && wild < 0; t++) {
@@ -29,8 +29,9 @@ function onChannel(seed = 1): { g: Game; me: Player } {
   }
   g.handle(HUMAN, { type: 'attack', tile: wild, ratio: 0.2 });
   run(g, 100);
+  for (const a of g.attacksBy(HUMAN)) g.handle(HUMAN, { type: 'retreat', attack: a.id });
   me.troops = 30000;
-  me.gold = 20000;
+  me.gold = 1e6;
   return { g, me };
 }
 
@@ -138,7 +139,7 @@ describe('the sea', () => {
     // Britannia sails to the coast near us, Rome sails far away in the Mediterranean.
     const give = (name: string, to: number) => {
       const p = g.players.find((x) => x && x.name === name)!;
-      p.gold += 20000;
+      p.gold += 1e6;
       p.troops += 20000;
       for (let t = 0; t < map.size && !p.counts.port; t++) {
         if (g.owner[t] === p.id && map.isCoast(t)) g.handle(p.id, { type: 'build', tile: t, building: 'port' });

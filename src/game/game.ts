@@ -1,14 +1,15 @@
 import type { Difficulty, DifficultyStats } from './config';
 import {
-  ATTACK_LOSS, ATTACK_REVEAL, HELD_BASE, BUILDING_GAP, CAPITAL_SIGHT, CASTLE_BONUS, CITY_DEFENCE, CITY_PLUNDER, CITY_RADIUS,
-  CROSSBOW_DEFENCE, ENEMY_SPEED, FAST_SCOUT_SIGHT, FAST_SCOUT_SPEED, GARRISON_DEFENCE, GARRISON_RADIUS, IRON_LOSS,
-  LONGBOW_BONUS, MAX_POSTS, MAX_SCOUTS, MAX_TILES_PER_TICK, ODDS_MAX, ODDS_MIN, RUSH_MAX, RUSH_MIN, MEDIEVAL_CAP, MEDIEVAL_CAVALRY_SPEED, MEDIEVAL_GOLD,
-  MEDIEVAL_INFANTRY_LOSS, MEDIEVAL_SIEGE_FORT, MIN_POST_TROOPS, MIN_SPAWN_GAP, NEWS_CELL, NOTICE_TICKS, ONE_ONLY,
+  ATTACK_REVEAL, BUILDING_GAP, CAPITAL_SIGHT, CASTLE_BONUS, CITY_DEFENCE, CITY_RADIUS, CLUSTER_TICKS,
+  CROSSBOW_DEFENCE, FAST_SCOUT_SIGHT, FAST_SCOUT_SPEED, FRONT_LEAN, GARRISON_DEFENCE, GARRISON_RADIUS, GARRISON_SLOW, INSTANT_CONQUEST, IRON_LOSS,
+  LARGE_ATTACKER_DEPTH, LARGE_ATTACKER_SPEED_DEPTH, LARGE_DEFENDER_DEPTH, LARGE_MIDPOINT, LARGE_STEEPNESS, LOOT_PERSON, LOSS_BASE, LOSS_DENSITY,
+  LONGBOW_BONUS, MAX_POSTS, MAX_SCOUTS, MAX_TILES_PER_TICK, ODDS_MAX, ODDS_MIN, MEDIEVAL_CAP, MEDIEVAL_CAVALRY_SPEED, MEDIEVAL_GOLD,
+  MEDIEVAL_INFANTRY_LOSS, MEDIEVAL_SIEGE_FORT, MIN_POST_TROOPS, MIN_SPAWN_GAP, NEWS_CELL, NOTICE_TICKS, OF_LAND, ONE_ONLY,
   PIGEON_RANGE, POST_DEFENCE, POST_RADIUS, RELAY_SPEED, RESEARCH, RETREAT_KEEP, RIDER_COOLDOWN_TICKS, RIDER_SIGHT, RIDER_SPEED,
-  HELD_LAND_SPEED, ROUGH_LOSS, SCOUT_GOLD, SCOUT_LINGER_TICKS, SCOUT_SIGHT, SCOUT_SIGHT_EVERY, SCOUT_SPEED, SCOUT_TROOPS, SIGNAL_RANGE,
-  DEFAULT_DIFFICULTY, DIFFICULTY, SIGNAL_TOWER_SIGHT, SPAWN_RADIUS, SPEARHEAD_PULL, COMPACT_ORTHO, COMPACT_DIAG, MARCH_JITTER, START_GOLD, START_TROOPS, TICKS_PER_SECOND,
-  TOWER_ALARM_COOLDOWN_TICKS, TOWER_SIGHT, TRIBE_DEFENCE, TRIBE_SPAWN_RADIUS, TRIBE_START_TROOPS, UNITS, WALLS_BONUS,
-  TIME_WARNINGS, DEFAULT_MATCH_MINUTES, MATCH_MINUTES, WILD_COST, WILD_SPEED, WIN_SHARE, buildingCost, goldIncome, troopCap, troopGrowth,
+  HELD_LAND_SPEED, ROUGH_UNIT, SCOUT_GOLD, SCOUT_LINGER_TICKS, SCOUT_SIGHT, SCOUT_SIGHT_EVERY, SCOUT_SPEED, SCOUT_TROOPS, SIGNAL_RANGE,
+  DEFAULT_DIFFICULTY, DIFFICULTY, SIGNAL_TOWER_SIGHT, SPAWN_RADIUS, SPEED_DIVISOR, SPEED_ODDS_MAX, SPEED_ODDS_MIN, START_GOLD, START_TROOPS, TICKS_PER_SECOND,
+  TERRAIN, TOWER_ALARM_COOLDOWN_TICKS, TOWER_SIGHT, TRIBE_SPAWN_RADIUS, TRIBE_START_TROOPS, TRIBE_TARGET_LOSS, TRIBE_WILD_LOSS, UNITS, WALLS_BONUS, WALLS_CITY,
+  TIME_WARNINGS, DEFAULT_MATCH_MINUTES, MATCH_MINUTES, WILD_COST_SCALE, WILD_LOSS, WILD_MAX, WILD_MIN, WIN_SHARE, buildingCost, goldIncome, troopCap, troopGrowth,
   LANDING_LOSS, LANDING_RADIUS, MAX_SHIPS, SHIP_MIN_TROOPS, SHIP_SPEED,
 } from './config';
 import { TileHeap } from './heap';
@@ -23,6 +24,12 @@ import { landmassOf, seaRoute } from './ships';
 
 /** Rough ground: forest, hills and mountains cost attackers more troops. */
 const ROUGH = new Set<number>([GROUND.FOREST, GROUND.HILLS, GROUND.MOUNTAINS]);
+
+/** OpenFront's large-territory bonus: about 1 for small realms, down to 1 - depth for huge ones. */
+function largeBonus(ofTiles: number, depth: number): number {
+  return 1 - depth / (1 + Math.exp(-LARGE_STEEPNESS * (Math.log(Math.max(1, ofTiles)) - Math.log(LARGE_MIDPOINT))));
+}
+const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 const NO_BUILDINGS = (): Record<BuildingType, number> => ({ city: 0, tower: 0, garrison: 0, stables: 0, workshop: 0, port: 0 });
 
 export interface Player {
@@ -47,7 +54,11 @@ export interface Player {
   /** Countries only: the famous general who leads them (undefined = standard AI). */
   general?: General;
   capital: number;
+  /** The city founded with the capital: free, so it adds no troop cap and does not raise city prices. */
+  startCity: number;
   home: number; // where a country starts
+  /** Last tick our land changed (encirclement checks skip realms whose land did not change). */
+  landTick: number;
   // Bounding box of every tile ever owned (only used to speed up scans).
   x0: number; y0: number; x1: number; y1: number;
   sightDirty: boolean;
@@ -66,8 +77,12 @@ export interface Attack {
   taken: number;
   focus: number;
   unit: UnitType;
-  /** Part of a tile carried over from the last tick (slow marches). */
+  /** Tick budget carried over (OpenFront: tiles that cost more than a tick are paid over several). */
   carry?: number;
+  /** Tiles of the target on this attack's front (OpenFront's attack border). */
+  front: Set<number>;
+  /** Troops that came ashore from a ship: they spread from their beach and are not merged with other marches. */
+  landing?: boolean;
   /** Head of the march: the tile taken nearest to the focus so far (-1 = none yet). */
   tip: number;
   tipD: number;
@@ -158,6 +173,9 @@ export class Game {
   readonly rng: Rng;
   /** How strong the computer countries are this match. */
   readonly level: DifficultyStats;
+  /** OpenFront tiles per tile of ours on this map (see OF_LAND), and its square root (for lengths). */
+  readonly scale: number;
+  readonly rootScale: number;
   tick = 0;
   phase: 'spawn' | 'playing' | 'ended' = 'spawn';
   paused = false;
@@ -192,6 +210,10 @@ export class Game {
     this.endTick = minutes ? Math.round(minutes * 60 * TICKS_PER_SECOND) : -1;
     this.owner = new Uint16Array(map.size);
     this.cellsX = Math.ceil(map.width / NEWS_CELL);
+    // Each of our tiles stands for this many of the matching OpenFront map's (Europe's density on
+    // maps OpenFront has no match for).
+    this.scale = OF_LAND[map.id] ? OF_LAND[map.id] / Math.max(1, map.playableTiles) : OF_LAND.europe / 109136;
+    this.rootScale = Math.sqrt(this.scale);
     this.players.push(null as unknown as Player); // ids start at 1; 0 means nobody
 
     const humans = opts.humans ?? (opts.human ? [{ name: 'Your realm', color: HUMAN_COLOR }] : []);
@@ -226,8 +248,8 @@ export class Game {
     this.players.push({
       id, name, color, kind, alive: true, spawned: false,
       troops: kind === 'tribe' ? TRIBE_START_TROOPS : kind === 'country' ? START_TROOPS * this.level.start : START_TROOPS,
-      gold: kind === 'tribe' ? 0 : START_GOLD, tiles: 0, counts: NO_BUILDINGS(), era: 0, done: new Set(), research: null,
-      general: kind === 'country' ? generalFor(name) : undefined, capital: -1, home: -1,
+      gold: START_GOLD, tiles: 0, counts: NO_BUILDINGS(), era: 0, done: new Set(), research: null,
+      general: kind === 'country' ? generalFor(name) : undefined, capital: -1, startCity: -1, home: -1, landTick: 0,
       x0: 1e9, y0: 1e9, x1: -1, y1: -1, sightDirty: true,
     });
     return id;
@@ -261,6 +283,7 @@ export class Game {
     if (p.kind !== 'tribe' && this.owner[center] === p.id) {
       this.buildings.set(center, { type: 'city', owner: p.id });
       p.counts.city++;
+      p.startCity = center;
     }
     p.sightDirty = true;
   }
@@ -416,7 +439,7 @@ export class Game {
     }
     // A second order with the same troops against the same land turns the march toward the new
     // spot (and adds the new troops), instead of only feeding the old column.
-    const existing = this.attacks.find((a) => a.attacker === attackerId && a.target === target && a.unit === unit);
+    const existing = this.attacks.find((a) => a.attacker === attackerId && a.target === target && a.unit === unit && !a.landing);
     if (existing) {
       existing.focus = tile;
       existing.tip = -1;
@@ -429,7 +452,7 @@ export class Game {
     }
     const a: Attack = {
       id: this.attackSeq++, attacker: attackerId, target, troops, taken: 0, focus: tile, unit, tip: -1, tipD: Infinity,
-      heap: new TileHeap(),
+      heap: new TileHeap(), front: new Set(),
     };
     this.fillFront(a, p);
     if (a.heap.size === 0) {
@@ -473,19 +496,33 @@ export class Game {
     }
   }
 
-  /** (Re)builds a march's front: every tile of its target touching our land, ranked toward its focus. */
-  private fillFront(a: Attack, p: Player): void {
+  /**
+   * (Re)builds a march's front: every tile of its target touching our land (OpenFront: the attack
+   * moves along the whole shared border). A landing starts from its beach only.
+   */
+  private fillFront(a: Attack, p: Player, from = -1): void {
     a.heap = new TileHeap();
+    a.front = new Set();
+    if (from >= 0) { this.pushFront(a, from); return; }
     const w = this.map.width;
     for (let y = Math.max(0, p.y0); y <= Math.min(this.map.height - 1, p.y1); y++) {
       for (let x = Math.max(0, p.x0); x <= Math.min(w - 1, p.x1); x++) {
         const t = y * w + x;
         if (this.owner[t] !== p.id) continue;
         this.map.forNeighbors(t, (n) => {
-          if (this.owner[n] === a.target) a.heap.push(n, this.priority(a, n));
+          if (this.owner[n] === a.target && !a.front.has(n)) { a.front.add(n); a.heap.push(n, this.priority(a, n)); }
         });
       }
     }
+  }
+
+  /** Adds the target's tiles next to t (just taken) to the march's front. */
+  private pushFront(a: Attack, t: number): void {
+    this.map.forNeighbors(t, (n) => {
+      if (this.owner[n] !== a.target) return;
+      a.front.add(n);
+      a.heap.push(n, this.priority(a, n));
+    });
   }
 
   /** Marches on a player's land right now. A realm always sees the enemy columns inside its borders. */
@@ -504,20 +541,17 @@ export class Game {
   }
 
   /**
-   * Which border tile a march takes next. Spearhead marches (Cindy's pick, 13 Dec 2026): a strong
-   * pull toward the spot that was clicked, so each attack drives a column there; tiles hugged by our
-   * land and a little chance keep the column's sides tidy.
+   * Which front tile a march takes next (OpenFront): the oldest first, tiles our land wraps around
+   * sooner, hills and mountains later, with a little chance, so the whole border rolls forward.
+   * FRONT_LEAN can add a pull toward the clicked spot. Our heap pops the highest, hence the minus.
    */
   private priority(a: Attack, t: number): number {
-    const m = this.map, w = m.width, x = t % w, y = (t / w) | 0;
-    let adj = 0;
-    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
-      if (!dx && !dy) continue;
-      const nx = x + dx, ny = y + dy;
-      if (nx < 0 || ny < 0 || nx >= w || ny >= m.height) continue;
-      if (this.owner[ny * w + nx] === a.attacker) adj += dx && dy ? COMPACT_DIAG : COMPACT_ORTHO;
-    }
-    return adj + this.rng.next() * MARCH_JITTER - m.dist(t, a.focus) * SPEARHEAD_PULL;
+    let own = 0;
+    this.map.forNeighbors(t, (n) => { if (this.owner[n] === a.attacker) own++; });
+    const g = this.map.ground[t];
+    const mag = g === GROUND.MOUNTAINS ? 2 : g === GROUND.HILLS || g === GROUND.FOREST ? 1.5 : 1;
+    const due = (10 + this.rng.int(7)) * (1 - 0.5 * own + mag / 2) + this.tick;
+    return -(FRONT_LEAN ? due + FRONT_LEAN * this.map.dist(t, a.focus) : due);
   }
 
   // ---------------------------------------------------------------- troop types
@@ -548,31 +582,38 @@ export class Game {
     return unit === 'siege' && p.era >= 1 ? MEDIEVAL_SIEGE_FORT : UNITS[unit].fort;
   }
 
-  /** How much harder tile t is to take, from garrisons, cities, archer posts and rough ground. */
-  defenceAt(t: number, defender: number, unit: UnitType, attacker: Player): { mult: number; post: Post | null } {
+  /**
+   * How much harder tile t is to take: mult multiplies the attacker's losses (garrisons as
+   * OpenFront's defense posts, cities, archer posts), slow multiplies the time (garrisons).
+   */
+  defenceAt(t: number, defender: number, unit: UnitType, attacker: Player): { mult: number; slow: number; post: Post | null } {
     const d = this.players[defender];
-    if (!d) return { mult: ROUGH.has(this.map.ground[t]) ? ROUGH_LOSS[unit] : 1, post: null }; // empty land
-    let fort = 1;
-    const walls = d.done.has('walls') ? WALLS_BONUS : 0;
+    if (!d) return { mult: 1, slow: 1, post: null }; // empty land
+    let fort = 1, slow = 1;
+    const walls = d.done.has('walls');
     const castles = d.done.has('castles');
     const gr = GARRISON_RADIUS + (castles ? 3 : 0);
     for (const [bt, b] of this.buildings) {
       if (b.owner !== defender) continue;
       if (b.type === 'garrison') {
-        if (this.map.dist(bt, t) <= gr) fort = Math.max(fort, GARRISON_DEFENCE + walls + (castles ? CASTLE_BONUS : 0));
+        if (this.map.dist(bt, t) <= gr) {
+          fort = Math.max(fort, GARRISON_DEFENCE + (walls ? WALLS_BONUS : 0) + (castles ? CASTLE_BONUS : 0));
+          slow = GARRISON_SLOW;
+        }
       } else if (b.type === 'city') {
-        if (this.map.dist(bt, t) <= CITY_RADIUS) fort = Math.max(fort, CITY_DEFENCE + walls);
+        if (this.map.dist(bt, t) <= CITY_RADIUS) fort = Math.max(fort, CITY_DEFENCE + (walls ? WALLS_CITY : 0));
       }
     }
-    let mult = 1 + (fort - 1) * this.unitFort(attacker, unit);
+    const f = this.unitFort(attacker, unit);
+    let mult = 1 + (fort - 1) * f;
+    slow = 1 + (slow - 1) * f;
     let post: Post | null = null;
     for (const ps of this.posts) {
       if (ps.owner !== defender || ps.troops <= 0) continue;
       if (this.map.dist(ps.tile, t) <= this.postRadius(d)) { post = ps; break; }
     }
     if (post) mult *= this.postDefence(d);
-    if (ROUGH.has(this.map.ground[t])) mult *= ROUGH_LOSS[unit];
-    return { mult, post };
+    return { mult, slow, post };
   }
   postRadius(p: Player): number {
     return POST_RADIUS + (p.done.has('longbows') ? 2 : 0);
@@ -615,7 +656,8 @@ export class Game {
     const p = this.players[playerId];
     const a = this.attacks.find((x) => x.id === attackId && x.attacker === playerId);
     if (!p?.alive || !a) return;
-    const home = Math.floor(Math.max(0, a.troops) * RETREAT_KEEP);
+    // OpenFront: pulling back from a realm costs a quarter of the troops; from empty land, nothing.
+    const home = Math.floor(Math.max(0, a.troops) * (a.target ? RETREAT_KEEP : 1));
     p.troops += home;
     this.removeAttack(a);
     if (p.kind === 'human') {
@@ -752,7 +794,7 @@ export class Game {
     if (!Object.hasOwn(p.counts, type)) return;
     if (ONE_ONLY.includes(type) && p.counts[type] > 0) { p.toast = `We already have ${type === 'stables' ? 'stables' : 'a workshop'}. One is enough.`; return; }
     if (type === 'port' && !this.map.isCoast(tile)) { p.toast = 'Ports go on the coast, right next to the sea.'; return; }
-    const cost = buildingCost(type, p.counts[type]);
+    const cost = this.costs(p)[type];
     if (p.gold < cost) { p.toast = `Not enough gold (${Math.ceil(cost)} needed).`; return; }
     for (const [t] of this.buildings) {
       if (this.map.dist(t, tile) < BUILDING_GAP) { p.toast = 'Too close to another building.'; return; }
@@ -780,6 +822,7 @@ export class Game {
     this.moveScouts();
     this.moveShips();
     this.runAttacks();
+    this.encircle();
     this.flushChanges();
     this.lookAround();
     this.news();
@@ -804,13 +847,14 @@ export class Game {
       const held = p.troops + (posted.get(p.id) ?? 0);
       if (held > cap) p.troops = Math.max(0, p.troops - (held - cap) * 0.01);
       else p.troops = Math.min(cap, p.troops + (troopGrowth(held, cap, tribe) * (p.kind === 'country' ? this.level.growth : 1)) / TICKS_PER_SECOND);
-      if (!tribe) p.gold += this.income(p) / TICKS_PER_SECOND;
+      p.gold += this.income(p) / TICKS_PER_SECOND;
       if (p.research) this.advanceResearch(p);
     }
   }
 
+  /** Gold per second (OpenFront: the same for every realm; tribes half). */
   income(p: Player): number {
-    return goldIncome(p.tiles, p.counts.city, p.era >= 1 ? MEDIEVAL_GOLD : 1);
+    return goldIncome(p.kind === 'tribe', p.era >= 1 ? MEDIEVAL_GOLD : 1);
   }
 
   /**
@@ -838,61 +882,143 @@ export class Game {
     }
   }
 
+  /**
+   * Every march takes tiles as in OpenFront: each tile uses up part of the tick (more on a short
+   * front, against bigger armies, behind garrisons), until the tick is used up.
+   */
   private runAttacks(): void {
     this.clash();
     for (const a of [...this.attacks]) {
+      if (!this.attacks.includes(a)) continue; // ended by a realm falling this tick
       const att = this.players[a.attacker];
       if (!att.alive) { this.removeAttack(a); continue; }
       const def = a.target ? this.players[a.target] : null;
+      if (def && !def.alive) { this.endAttack(a); continue; }
       // Fast troops ride quickly through empty land; against defended land most of that lead is lost.
       let unitSp = this.unitSpeed(att, a.unit);
       if (def && unitSp > 1) unitSp = 1 + (unitSp - 1) * HELD_LAND_SPEED;
-      const odds = this.odds(att, def, a.troops);
-      const rush = def ? Math.min(RUSH_MAX, Math.max(RUSH_MIN, a.troops / Math.max(1, def.troops))) : 1;
-      const speed = (!def ? WILD_SPEED : def.kind === 'tribe' ? (WILD_SPEED + ENEMY_SPEED) / 2 : ENEMY_SPEED) * unitSp * rush;
-      // Fractions carry over to the next tick, so slow marches really are slow on small fronts too.
-      a.carry = (a.carry ?? 0) + Math.sqrt(a.heap.size) * speed;
-      const want = Math.min(MAX_TILES_PER_TICK, Math.floor(a.carry));
-      a.carry -= want;
       const lossMult = this.unitLoss(att, a.unit);
-      let got = 0, tries = want * 4, ended = false;
-      while (got < want && tries-- > 0) {
-        if (a.heap.size === 0) { ended = true; break; }
+      // OpenFront: the front's length, plus 0 to 4 of its (smaller) tiles by chance, sets the pace.
+      const border = Math.max(1, a.front.size) + this.rng.int(5) / this.rootScale;
+      let budget = (a.carry ?? 0) + 1, got = 0, ended = false;
+      while (budget > 0 && got < MAX_TILES_PER_TICK) {
+        if (a.troops < 1 || a.heap.size === 0) { ended = true; break; }
         const t = a.heap.pop();
+        a.front.delete(t);
         if (this.owner[t] !== a.target || !this.touches(t, a.attacker)) continue;
-        const hold = this.holdCost(t, def, att, a.unit, odds);
-        const cost = hold.cost * lossMult;
-        if (a.troops < cost) { ended = true; break; }
-        a.troops -= cost;
-        this.defenderLoses(def, hold.post, hold.defLoss);
+        const f = this.fight(t, att, def, a.troops, a.unit, border);
+        budget -= f.time / unitSp;
+        a.troops -= f.loss * lossMult;
+        this.defenderLoses(def, f.post, f.defLoss);
         this.claimTile(t, a.attacker);
         a.taken++;
         got++;
         const dt = this.map.dist(t, a.focus);
         if (dt < a.tipD) { a.tip = t; a.tipD = dt; }
-        this.map.forNeighbors(t, (n) => {
-          if (this.owner[n] === a.target) a.heap.push(n, this.priority(a, n));
-        });
+        this.pushFront(a, t);
+        if (def && def.alive && def.tiles * this.scale < INSTANT_CONQUEST) {
+          this.conquerRest(att, def);
+          ended = true;
+          break;
+        }
       }
-      if (a.heap.size === 0) ended = true;
-      if (ended || a.troops < 1) this.endAttack(a);
+      a.carry = budget < 0 ? budget : 0;
+      if (ended || a.heap.size === 0 || a.troops < 1) this.endAttack(a);
     }
   }
 
-  /** Odds: how many troops the defender has against this many attackers (1 on empty land). */
-  private odds(att: Player, def: Player | null, troops: number): number {
-    if (!def) return 1;
+  /**
+   * Taking one tile (OpenFront's attack logic, scaled to our bigger tiles): troops the attacker
+   * loses, troops the defender loses, and the share of a tick it takes on a front this long.
+   */
+  fight(t: number, att: Player, def: Player | null, troops: number, unit: UnitType, border: number): { loss: number; defLoss: number; time: number; post: Post | null } {
+    const S = this.scale, g = this.map.ground[t];
+    const terr = g === GROUND.MOUNTAINS ? TERRAIN.mountain : g === GROUND.HILLS || g === GROUND.FOREST ? TERRAIN.highland : TERRAIN.plains;
+    let mag = terr.mag * (ROUGH.has(g) ? ROUGH_UNIT[unit] : 1), cost = terr.cost;
+    if (!def) {
+      return {
+        loss: mag * (att.kind === 'tribe' ? TRIBE_WILD_LOSS : WILD_LOSS) * S,
+        defLoss: 0,
+        time: (this.rootScale * clamp((WILD_COST_SCALE * cost) / Math.max(1, troops), WILD_MIN, WILD_MAX)) / (2 * border),
+        post: null,
+      };
+    }
+    const d = this.defenceAt(t, def.id, unit, att);
+    mag *= d.mult;
+    cost *= d.slow;
+    if (att.kind !== 'tribe' && def.kind === 'tribe') mag *= TRIBE_TARGET_LOSS;
+    const aTiles = att.tiles * S, bigDefender = largeBonus(def.tiles * S, LARGE_DEFENDER_DEPTH);
+    const ratio = def.troops / Math.max(1, troops);
     const worst = att.kind === 'human' && def.kind === 'country' ? this.level.oddsMax : ODDS_MAX;
-    return Math.min(worst, Math.max(ODDS_MIN, def.troops / Math.max(1, troops)));
+    const defLoss = def.troops / Math.max(1, def.tiles);
+    const loss = mag * clamp(ratio, ODDS_MIN, worst)
+      * (LOSS_BASE * largeBonus(aTiles, LARGE_ATTACKER_DEPTH) * bigDefender * S + LOSS_DENSITY * defLoss);
+    const speed = (clamp(ratio, SPEED_ODDS_MIN, SPEED_ODDS_MAX) * clamp(ratio / 20, 1, 50)) / SPEED_DIVISOR;
+    const time = (this.rootScale * speed * cost * largeBonus(aTiles, LARGE_ATTACKER_SPEED_DEPTH) * bigDefender) / border;
+    return { loss, defLoss, time, post: d.post };
   }
 
-  /** Troops it costs to take tile t from def (null = empty land), before the troop type's losses. */
-  private holdCost(t: number, def: Player | null, att: Player, unit: UnitType, odds: number): { cost: number; defLoss: number; post: Post | null } {
-    if (!def) return { cost: ROUGH.has(this.map.ground[t]) ? WILD_COST * ROUGH_LOSS[unit] : WILD_COST, defLoss: 0, post: null };
-    const density = def.troops / Math.max(1, def.tiles);
-    const d = this.defenceAt(t, def.id, unit, att);
-    const cost = (WILD_COST * HELD_BASE + density * ATTACK_LOSS * (def.kind === 'tribe' ? TRIBE_DEFENCE : 1)) * d.mult * odds;
-    return { cost, defLoss: density, post: d.post };
+  /** OpenFront: a realm down to its last few tiles falls whole to the attacker. */
+  private conquerRest(att: Player, def: Player): void {
+    const w = this.map.width;
+    for (let y = Math.max(0, def.y0); y <= Math.min(this.map.height - 1, def.y1) && def.alive; y++) {
+      for (let x = Math.max(0, def.x0); x <= Math.min(w - 1, def.x1) && def.alive; x++) {
+        const t = y * w + x;
+        if (this.owner[t] === def.id) this.claimTile(t, att.id);
+      }
+    }
+  }
+
+  /**
+   * OpenFront's encirclement, checked every CLUSTER_TICKS for realms whose land changed: a piece of
+   * a realm cut off from the rest, with no coast, no map edge and no empty land around it, falls to
+   * the enemy around it; a realm whose main land is ringed by one single enemy falls to that enemy.
+   */
+  private encircle(): void {
+    for (const p of this.players) {
+      if (!p || !p.alive || !p.spawned) continue;
+      if ((this.tick + p.id) % CLUSTER_TICKS !== 0 || p.landTick < this.tick - CLUSTER_TICKS) continue;
+      this.checkPockets(p);
+    }
+  }
+
+  private checkPockets(p: Player): void {
+    const m = this.map, w = m.width, h = m.height;
+    const x0 = Math.max(0, p.x0), x1 = Math.min(w - 1, p.x1), y0 = Math.max(0, p.y0), y1 = Math.min(h - 1, p.y1);
+    const bw = x1 - x0 + 1;
+    if (bw <= 0 || y1 < y0) return;
+    const seen = new Uint8Array(bw * (y1 - y0 + 1));
+    const pieces: { tiles: number[]; open: boolean; foes: Map<number, number> }[] = [];
+    for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+      const start = y * w + x;
+      if (this.owner[start] !== p.id || seen[(y - y0) * bw + (x - x0)]) continue;
+      const piece = { tiles: [start], open: false, foes: new Map<number, number>() };
+      seen[(y - y0) * bw + (x - x0)] = 1;
+      for (let i = 0; i < piece.tiles.length; i++) {
+        const t = piece.tiles[i], tx = t % w, ty = (t / w) | 0;
+        if (tx === 0 || ty === 0 || tx === w - 1 || ty === h - 1 || m.isCoast(t)) piece.open = true;
+        m.forNeighbors(t, (n) => {
+          const o = this.owner[n];
+          if (o === p.id) {
+            const j = (((n / w) | 0) - y0) * bw + ((n % w) - x0);
+            if (!seen[j]) { seen[j] = 1; piece.tiles.push(n); }
+          } else if (o === 0) piece.open = true;
+          else piece.foes.set(o, (piece.foes.get(o) ?? 0) + 1);
+        });
+      }
+      pieces.push(piece);
+    }
+    if (!pieces.length) return;
+    let main = 0;
+    for (let i = 1; i < pieces.length; i++) if (pieces[i].tiles.length > pieces[main].tiles.length) main = i;
+    pieces.forEach((piece, i) => {
+      if (piece.open || piece.foes.size === 0 || (i === main && piece.foes.size !== 1)) return;
+      let foe = 0, most = -1;
+      for (const [o, c] of piece.foes) if (c > most) { most = c; foe = o; }
+      // The quiet start: computer players take nothing from a person yet.
+      if (p.kind === 'human' && this.players[foe].kind !== 'human' && this.inPeace()) return;
+      for (const t of piece.tiles) if (this.owner[t] === p.id && p.alive) this.claimTile(t, foe);
+    });
   }
 
   /** The defender's troops lost for one tile. Archers on guard take the blow instead of the main army. */
@@ -938,6 +1064,7 @@ export class Game {
     this.changes.push(t, old, newOwner);
     const np = this.players[newOwner];
     np.tiles++;
+    np.landTick = this.tick;
     const x = this.map.x(t), y = this.map.y(t);
     if (x < np.x0) np.x0 = x;
     if (x > np.x1) np.x1 = x;
@@ -950,12 +1077,6 @@ export class Game {
         const op = this.players[old];
         op.counts[b.type]--;
         if (b.type === 'tower') op.sightDirty = true;
-        if (b.type === 'city' && op.gold > 0) {
-          // Taking a city carries off part of its owner's treasury.
-          const loot = Math.floor(op.gold * CITY_PLUNDER);
-          op.gold -= loot;
-          np.gold += loot;
-        }
       }
       b.owner = newOwner;
       np.counts[b.type]++;
@@ -973,7 +1094,11 @@ export class Game {
     if (!old) return;
     const op = this.players[old];
     op.tiles--;
+    op.landTick = this.tick;
     if (op.tiles <= 0) {
+      // OpenFront: whoever takes the last tile takes the treasury (half of a person's).
+      np.gold += Math.max(0, op.gold) * (op.kind === 'human' ? LOOT_PERSON : 1);
+      op.gold = 0;
       op.alive = false;
       op.capital = -1;
       op.troops = 0;
@@ -1151,8 +1276,8 @@ export class Game {
       return comeHome(`Our ship found the coast near ${town} held by ${this.displayName(now, p.id)} and sailed home.`);
     }
     if (def && p.kind !== 'human' && def.kind === 'human' && this.inPeace()) return comeHome('');
-    const hold = this.holdCost(beach, def, p, s.unit, this.odds(p, def, s.troops));
-    const cost = hold.cost * this.unitLoss(p, s.unit) * LANDING_LOSS;
+    const hold = this.fight(beach, p, def, s.troops, s.unit, 1);
+    const cost = hold.loss * this.unitLoss(p, s.unit) * LANDING_LOSS;
     if (s.troops < cost) {
       say(`Our landing near ${town} was thrown back into the sea. ${Math.round(s.troops)} troops were lost.`);
       if (def && def.kind !== 'tribe') {
@@ -1165,23 +1290,14 @@ export class Game {
     this.defenderLoses(def, hold.post, hold.defLoss);
     this.claimTile(beach, p.id);
     if (def && !def.alive) return comeHome(`Our ship landed near ${town}, and ${this.displayName(now, p.id)} fell.`);
-    // March inland from the beach, toward the spot that was clicked.
-    const existing = this.attacks.find((a) => a.attacker === p.id && a.target === now && a.unit === s.unit);
-    if (existing) {
-      existing.focus = s.focus;
-      existing.tip = -1;
-      existing.tipD = Infinity;
-      this.fillFront(existing, p);
-      existing.troops += s.troops;
-    } else {
-      const a: Attack = {
-        id: this.attackSeq++, attacker: p.id, target: now, troops: s.troops, taken: 1, focus: s.focus, unit: s.unit, tip: beach,
-        tipD: this.map.dist(beach, s.focus), heap: new TileHeap(),
-      };
-      this.fillFront(a, p);
-      if (a.heap.size === 0) return comeHome(`Our ship landed near ${town}. There was no more land to take there, so the troops rejoined the army.`);
-      this.attacks.push(a);
-    }
+    // March inland from the beach (OpenFront: a landing spreads from its beach, apart from other marches).
+    const a: Attack = {
+      id: this.attackSeq++, attacker: p.id, target: now, troops: s.troops, taken: 1, focus: s.focus, unit: s.unit, tip: beach,
+      tipD: this.map.dist(beach, s.focus), heap: new TileHeap(), front: new Set(), landing: true,
+    };
+    this.fillFront(a, p, beach);
+    if (a.heap.size === 0) return comeHome(`Our ship landed near ${town}. There was no more land to take there, so the troops rejoined the army.`);
+    this.attacks.push(a);
     say(`Our ship landed near ${town}. ${Math.round(s.troops)} troops march inland.`);
   }
 
@@ -1430,12 +1546,17 @@ export class Game {
   /** What the next building of each type costs a player. */
   costs(p: Player): Record<BuildingType, number> {
     const out = NO_BUILDINGS();
-    for (const k of Object.keys(out) as BuildingType[]) out[k] = buildingCost(k, p.counts[k]);
+    for (const k of Object.keys(out) as BuildingType[]) out[k] = buildingCost(k, k === 'city' ? this.paidCities(p) : p.counts[k]);
     return out;
+  }
+  /** Cities that count for troops and prices: all but the one founded with the capital. */
+  paidCities(p: Player): number {
+    const b = p.startCity >= 0 ? this.buildings.get(p.startCity) : undefined;
+    return Math.max(0, p.counts.city - (b && b.type === 'city' && b.owner === p.id ? 1 : 0));
   }
   cap(p: Player): number {
     const level = p.kind === 'country' ? this.level.cap : 1;
-    return troopCap(p.tiles, p.counts.city, p.kind === 'tribe', p.era >= 1 ? MEDIEVAL_CAP : 1) * level;
+    return troopCap(p.tiles * this.scale, this.paidCities(p), p.kind === 'tribe', p.era >= 1 ? MEDIEVAL_CAP : 1) * level;
   }
   /** Other players' marches whose head is inside this player's live sight. */
   seenBy(k: Knowledge): SeenAttack[] {

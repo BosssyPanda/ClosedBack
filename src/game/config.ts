@@ -15,13 +15,28 @@ export const DEFAULT_MATCH_MINUTES = 0;
 /** Minutes before the end when everyone gets a warning. */
 export const TIME_WARNINGS = [5, 1];
 
-// Pace, 13 Dec 2026: Cindy found the game too fast with gold too easy, and picked an OpenFront-like
-// pace (numbers measured against her OpenFront match): little starting gold, gold income a third of
-// before, slower troop regrowth, empty land three times dearer. tests/pace.test.ts measures it.
-export const START_TROOPS = 8000;
-export const START_GOLD = 300;
-export const TRIBE_START_TROOPS = 900;
-export const SPAWN_RADIUS = 4;
+// Pace, income and attack flow copy OpenFront (Cindy, 13 Dec 2026, 13:14: "as closely as possible").
+// Numbers come from OpenFront's own code, v0.37.5 (the version she played). Troop numbers are
+// OpenFront's as shown on its screen (its code keeps them 10 times bigger). Our tiles are bigger than
+// OpenFront's, so each of ours stands for several of theirs (see OF_LAND); every formula that
+// counts tiles uses that. tests/pace.test.ts measures the result against her recorded match.
+
+/**
+ * Land tiles of the matching OpenFront map. One of our tiles stands for OF_LAND / (our land tiles)
+ * of OpenFront's, so troop caps, losses and speeds come out as on that map.
+ */
+export const OF_LAND: Record<string, number> = {
+  europe: 2_345_907, // OpenFront "Europe"
+  world: 620_903, // "World"
+  mediterranean: 2_644_620, // "Mare Nostrum"
+  mideast: 3_449_078, // "Middle East"
+  seasia: 977_094, // "Southeast Asia"
+};
+
+export const START_TROOPS = 2500; // OpenFront: 25,000 in its code
+export const START_GOLD = 0;
+export const TRIBE_START_TROOPS = 1000;
+export const SPAWN_RADIUS = 2;
 export const TRIBE_SPAWN_RADIUS = 3;
 /** Players may not start this close to a country's home (tiles). */
 export const MIN_SPAWN_GAP = 20;
@@ -30,9 +45,9 @@ export const PEACE_SECONDS = 120;
 
 /**
  * Difficulty (Cindy, 13 Dec 2026: computer countries were unbeatable; she asked for a setting).
- * Only computer countries change. As in OpenFront, easier levels give them a smaller troop cap,
- * slower regrowth and a smaller start; they also think less often, leave people alone longer, do
- * not gang up on one person, and do not answer every march at once with a bigger one.
+ * Only computer countries change. Troop cap, regrowth and start are OpenFront's Easy / Medium /
+ * Hard nations; they also think less often, leave people alone longer, do not gang up on one
+ * person, and do not answer every march at once with a bigger one.
  */
 export type Difficulty = 'easy' | 'normal' | 'hard';
 export interface DifficultyStats {
@@ -47,55 +62,72 @@ export interface DifficultyStats {
   oddsMax: number; // worst odds a person's march can face against a computer country
 }
 export const DIFFICULTY: Record<Difficulty, DifficultyStats> = {
-  easy: { name: 'Easy', cap: 0.55, growth: 0.6, start: 0.75, thinkTicks: 40, peaceSeconds: 300, warsOnPerson: 1, counter: false, oddsMax: 1.2 },
-  normal: { name: 'Normal', cap: 0.75, growth: 0.8, start: 1, thinkTicks: 30, peaceSeconds: 180, warsOnPerson: 2, counter: false, oddsMax: 1.5 },
+  easy: { name: 'Easy', cap: 0.5, growth: 0.9, start: 0.5, thinkTicks: 40, peaceSeconds: 300, warsOnPerson: 1, counter: false, oddsMax: 2 },
+  normal: { name: 'Normal', cap: 0.75, growth: 0.95, start: 0.75, thinkTicks: 30, peaceSeconds: 180, warsOnPerson: 2, counter: false, oddsMax: 2 },
   hard: { name: 'Hard', cap: 1, growth: 1, start: 1, thinkTicks: 20, peaceSeconds: PEACE_SECONDS, warsOnPerson: 99, counter: true, oddsMax: 2 },
 };
 export const DEFAULT_DIFFICULTY: Difficulty = 'normal';
 
-export const TRIBE_STRENGTH = 0.3; // share of a normal troop cap
-export const TRIBE_GROWTH = 0.45;
+/** Tribes (OpenFront's bots): a third of the troop cap, half the regrowth and half the gold. */
+export const TRIBE_STRENGTH = 1 / 3;
+export const TRIBE_GROWTH = 0.5;
 
-export function troopCap(tiles: number, cities: number, tribe: boolean, bonus = 1): number {
-  const cap = (8000 + 400 * Math.pow(Math.max(tiles, 1), 0.6) + CITY_TROOPS * cities) * bonus;
+/**
+ * Troop cap (OpenFront): grows with land to the power 0.6, plus CITY_TROOPS for each city.
+ * ofTiles = our tiles times the map's scale (see OF_LAND). The capital's own city adds nothing.
+ */
+export function troopCap(ofTiles: number, cities: number, tribe: boolean, bonus = 1): number {
+  const cap = (0.2 * (Math.pow(Math.max(ofTiles, 1), 0.6) * 1000 + 50000) + CITY_TROOPS * cities) * bonus;
   return tribe ? cap * TRIBE_STRENGTH : cap;
 }
-/** Troops gained per second. Fastest around half the cap. */
+/** Troops gained per second (OpenFront). Fastest well below the cap; nothing at the cap. */
 export function troopGrowth(troops: number, cap: number, tribe: boolean): number {
-  const g = (32 + troops * 0.052) * Math.max(0, 1 - troops / cap);
+  const t = Math.max(0, troops);
+  const g = (10 + Math.pow(t * 10, 0.73) / 4) * Math.max(0, 1 - t / cap);
   return tribe ? g * TRIBE_GROWTH : g;
 }
-export function goldIncome(tiles: number, cities: number, bonus = 1): number {
-  return ((25 + 2 * Math.sqrt(tiles) + CITY_GOLD * cities) * bonus) / 3;
+/** Gold per second (OpenFront): the same for every realm, whatever its size. */
+export function goldIncome(tribe: boolean, bonus = 1): number {
+  return (tribe ? 500 : 1000) * bonus;
 }
 
-export const CITY_TROOPS = 9000;
-export const CITY_GOLD = 25;
-/** Share of the loser's gold taken when you capture one of their cities. */
-export const CITY_PLUNDER = 0.25;
+export const CITY_TROOPS = 25000; // OpenFront: 250,000 in its code
+/**
+ * Whoever takes a realm's last tile takes its treasury (OpenFront): all of a computer realm's
+ * gold, half of a person's.
+ */
+export const LOOT_PERSON = 0.5;
 export const BUILDING_GAP = 4;
 
-/** Gold cost of the next building of a type, given how many you own. */
+/**
+ * Gold cost of the next building of a type, given how many you own (the capital's own city does
+ * not count). City and port as in OpenFront; garrison = OpenFront's defense post.
+ */
 export function buildingCost(type: BuildingType, owned: number): number {
   switch (type) {
-    case 'city': return Math.min(20000, 800 * Math.pow(2, owned)); // capital counts: first new city 1600
-    case 'tower': return Math.min(4000, 400 + 400 * owned);
-    case 'garrison': return Math.min(4000, 600 + 500 * owned);
-    case 'stables': return 1500;
-    case 'workshop': return 2500;
-    case 'port': return Math.min(5000, 1500 + 1000 * owned);
+    case 'city': return Math.min(1_000_000, 125_000 * Math.pow(2, owned));
+    case 'port': return Math.min(1_000_000, 125_000 * Math.pow(2, owned));
+    case 'garrison': return Math.min(250_000, 50_000 + 50_000 * owned);
+    case 'tower': return Math.min(150_000, 25_000 + 25_000 * owned);
+    case 'stables': return 125_000;
+    case 'workshop': return 200_000;
   }
 }
 /** Stables and workshops: one is enough (if it is captured, build another). */
 export const ONE_ONLY: BuildingType[] = ['stables', 'workshop'];
 
-/** Land near a garrison or city is harder to take. Multiplies the attacker's losses. */
+/**
+ * Land near a garrison (OpenFront's defense post: attackers lose 5 times the troops and move 3 times
+ * slower) or a city is harder to take. Multiplies the attacker's losses.
+ */
 export const GARRISON_RADIUS = 7;
-export const GARRISON_DEFENCE = 1.8;
+export const GARRISON_DEFENCE = 5;
+export const GARRISON_SLOW = 3;
 export const CITY_RADIUS = 4;
 export const CITY_DEFENCE = 1.4;
-export const WALLS_BONUS = 0.4; // Stone walls upgrade: added to garrison and city defence
-export const CASTLE_BONUS = 0.5; // Castles upgrade: added to garrison defence, and +3 radius
+export const WALLS_BONUS = 1; // Stone walls upgrade: added to garrison defence (city defence gets WALLS_CITY)
+export const WALLS_CITY = 0.4;
+export const CASTLE_BONUS = 1.5; // Castles upgrade: added to garrison defence, and +3 radius
 
 /** Live sight radius in tiles (one tile is about 8 km). */
 export const CAPITAL_SIGHT = 22;
@@ -104,31 +136,58 @@ export const SIGNAL_TOWER_SIGHT = 20; // medieval watchtowers
 /** Your own attacks reveal this many tiles around each tile they take. */
 export const ATTACK_REVEAL = 2;
 
-/** Attacks. */
-export const WILD_COST = 30; // troops lost per empty tile
-export const ATTACK_LOSS = 1.6; // attacker loss per tile, times defender troops per tile
-/** Base loss per tile when taking someone's land, as a share of WILD_COST (before odds and forts). */
-export const HELD_BASE = 0.3;
-export const TRIBE_DEFENCE = 0.45; // tribes are easier to attack
 /**
- * March speed (tiles per tick grow with the square root of the front). Halved on 13 Dec 2026
- * (Cindy: there is only so fast you can react and click; she picked "marches move slower").
+ * Attacks, as in OpenFront. Each tile has a "bloodiness" (attacker losses) and a cost (time). Every
+ * tick an attack takes tiles until their costs fill one tick; the cost of a tile is divided by the
+ * length of the front, so a long front moves fast.
  */
-export const WILD_SPEED = 0.3;
-export const ENEMY_SPEED = 0.125;
-export const MAX_TILES_PER_TICK = 60;
+export const TERRAIN = {
+  plains: { mag: 80, cost: 16.5 },
+  highland: { mag: 100, cost: 20 }, // our hills and forest
+  mountain: { mag: 120, cost: 25 },
+};
+/** Empty land: attackers lose mag / 50 troops per OpenFront tile (tribes mag / 100). */
+export const WILD_LOSS = 1 / 50;
+export const TRIBE_WILD_LOSS = 1 / 100;
+/** Empty land speed: clamp(WILD_COST_SCALE * cost / troops, WILD_MIN, WILD_MAX) / (2 * front). */
+export const WILD_COST_SCALE = 200;
+export const WILD_MIN = 5;
+export const WILD_MAX = 100;
+/** Countries and people lose 30% fewer troops on tribal land. */
+export const TRIBE_TARGET_LOSS = 0.7;
 /**
- * Odds (as in OpenFront): against a realm, the attacker's losses per tile are multiplied by
- * (defender's troops / troops in the march), kept between ODDS_MIN and ODDS_MAX. A big army falls
- * on a small realm cheaply; a small march into a big realm bleeds.
+ * Odds: attacker losses grow with defender troops / attack troops, kept between ODDS_MIN and
+ * ODDS_MAX. Loss per tile = mag * odds * (LOSS_BASE * big-realm bonuses * scale + LOSS_DENSITY *
+ * defender troops per tile).
  */
-export const ODDS_MIN = 0.5;
+export const ODDS_MIN = 0.6;
 export const ODDS_MAX = 2;
-/** A march that outnumbers the defender moves faster (up to RUSH_MAX), a much smaller one slower. */
-export const RUSH_MIN = 0.67;
-export const RUSH_MAX = 2.5;
-/** Share of a march's remaining troops that come home when it is pulled back. */
-export const RETREAT_KEEP = 0.8;
+export const LOSS_BASE = 0.0463;
+export const LOSS_DENSITY = 0.0039;
+/** Speed against a realm: clamp(odds, 0.82, 7.5) * clamp(odds / 20, 1, 50) / 8.55 of a tile's cost. */
+export const SPEED_ODDS_MIN = 0.82;
+export const SPEED_ODDS_MAX = 7.5;
+export const SPEED_DIVISOR = 8.55;
+/** Big realms attack and are attacked more cheaply and faster (OpenFront's large-territory bonus). */
+export const LARGE_MIDPOINT = 300_000; // OpenFront tiles
+export const LARGE_STEEPNESS = 2.5;
+export const LARGE_ATTACKER_DEPTH = 0.7;
+export const LARGE_DEFENDER_DEPTH = 0.3;
+export const LARGE_ATTACKER_SPEED_DEPTH = 0.73;
+/** A realm left with fewer than this many OpenFront tiles falls whole to the attack. */
+export const INSTANT_CONQUEST = 100;
+/** Pockets of land cut off from the rest are checked this often (ticks) and fall to the encircler. */
+export const CLUSTER_TICKS = 20;
+/**
+ * Which front tile an attack takes next (OpenFront): tiles our land already wraps around go first,
+ * hills and mountains later, with a little chance. FRONT_LEAN adds a pull toward the spot clicked
+ * (0 = OpenFront's whole-border front).
+ */
+export const FRONT_LEAN = 0;
+/** Safety limit on tiles one attack takes in one tick. */
+export const MAX_TILES_PER_TICK = 400;
+/** Share of a march's troops that come home when it is pulled back from a realm (all from empty land). */
+export const RETREAT_KEEP = 0.75;
 
 /**
  * Ships (Cindy, 13 Dec 2026: crossing the sea needs a port, and ships sail anywhere from it, as in
@@ -142,18 +201,6 @@ export const SHIP_MIN_TROOPS = 50;
 export const LANDING_RADIUS = 12;
 /** Taking the beach costs this many times what a tile normally costs. */
 export const LANDING_LOSS = 2;
-/**
- * Spearhead marches: how hard an attack pulls toward the spot you clicked (per tile of distance).
- * Kept low against COMPACT_*, so a march advances as a broad wedge, not a thin snaking strip
- * (13 Dec 2026: was 0.45 with 0.5/0.35, which left strips about 9 times longer than wide).
- */
-export const SPEARHEAD_PULL = 0.25;
-/** How much a march prefers tiles our land already wraps around (keeps conquests compact). */
-export const COMPACT_ORTHO = 1.5;
-export const COMPACT_DIAG = 0.8;
-/** Randomness in which tile a march takes next (ragged but natural borders). */
-export const MARCH_JITTER = 0.6;
-
 /** News. */
 export const RIDER_SPEED = 6; // tiles per second
 export const NOTICE_TICKS = 10; // time before a rider sets off
@@ -175,8 +222,8 @@ export interface UnitStats {
 export const UNITS: Record<UnitType, UnitStats> = {
   infantry: { name: 'Infantry', medieval: 'Men-at-arms', speed: 1, loss: 1, fort: 1, goldPer1000: 0, needs: null },
   archers: { name: 'Archers', medieval: 'Crossbowmen', speed: 1, loss: 1, fort: 1, goldPer1000: 0, needs: null },
-  cavalry: { name: 'Cavalry', medieval: 'Knights', speed: 2.2, loss: 1.25, fort: 1.6, goldPer1000: 35, needs: 'stables' },
-  siege: { name: 'Siege', medieval: 'Trebuchets', speed: 0.55, loss: 1.15, fort: 0.25, goldPer1000: 30, needs: 'workshop' },
+  cavalry: { name: 'Cavalry', medieval: 'Knights', speed: 2.2, loss: 1.25, fort: 1.6, goldPer1000: 1000, needs: 'stables' },
+  siege: { name: 'Siege', medieval: 'Trebuchets', speed: 0.55, loss: 1.15, fort: 0.25, goldPer1000: 800, needs: 'workshop' },
   scouts: { name: 'Scouts', medieval: 'Fast scouts', speed: 1, loss: 1, fort: 1, goldPer1000: 0, needs: null },
 };
 /** Medieval troops: men-at-arms lose fewer troops, knights ride faster, trebuchets ignore more walls. */
@@ -186,7 +233,8 @@ export const MEDIEVAL_SIEGE_FORT = 0.12;
 /** Cavalry and siege struggle in rough country (when the map has terrain). */
 /** Share of a fast unit's extra speed it keeps when taking land someone defends. */
 export const HELD_LAND_SPEED = 0.35;
-export const ROUGH_LOSS: Record<UnitType, number> = { infantry: 1.15, archers: 1.15, cavalry: 1.6, siege: 1.4, scouts: 1 };
+/** Extra losses in hills, forest and mountains, on top of the terrain's own (cavalry and siege struggle there). */
+export const ROUGH_UNIT: Record<UnitType, number> = { infantry: 1, archers: 1, cavalry: 1.4, siege: 1.2, scouts: 1 };
 
 /** Archer guard posts: troops you park on your own border. */
 export const MAX_POSTS = 4;
@@ -198,7 +246,7 @@ export const LONGBOW_BONUS = 0.6; // Longbows upgrade: added to post defence, an
 
 /** Scouts: a small party that rides into the fog and shows the land around it live. */
 export const MAX_SCOUTS = 3;
-export const SCOUT_GOLD = 60;
+export const SCOUT_GOLD = 5000;
 export const SCOUT_TROOPS = 100;
 export const SCOUT_SPEED = 4; // tiles per second
 export const FAST_SCOUT_SPEED = 6;
@@ -211,18 +259,18 @@ export const SCOUT_SIGHT_EVERY = 5; // ticks between sight updates while riding
 /** after: the match minute from which it can be started. */
 export interface ResearchStats { name: string; era: number; gold: number; seconds: number; text: string; after?: number }
 /**
- * Technology comes late (Cindy, 13 Dec 2026: players should usually reach the medieval era around
- * minute 10). The era opens for research at minute 8 and takes 90 s; ancient upgrades fill the
- * first minutes, medieval upgrades follow the new era.
+ * Technology comes late. Cindy (13 Dec 2026) first wanted the medieval era around minute 10, when
+ * matches ran 20-30 minutes; with OpenFront's pace a strong player wins in about 12, so the era opens
+ * at minute 5 and takes a minute (asked her to confirm). Gold is OpenFront's: 1,000 a second.
  */
 export const RESEARCH: Record<ResearchId, ResearchStats> = {
-  medieval: { name: 'Medieval era', era: 0, gold: 5000, seconds: 90, after: 8, text: 'Knights, crossbows, trebuchets and signal towers. More gold and troops.' },
-  iron: { name: 'Iron weapons', era: 0, gold: 2500, seconds: 45, text: 'Our attacks lose 20% fewer troops.' },
-  relays: { name: 'Horse relays', era: 0, gold: 2000, seconds: 45, text: 'Our riders bring news 60% faster.' },
-  walls: { name: 'Stone walls', era: 0, gold: 2500, seconds: 45, text: 'Cities and garrisons defend harder.' },
-  castles: { name: 'Castles', era: 1, gold: 5000, seconds: 60, text: 'Garrisons become castles: stronger, and guard a wider area.' },
-  pigeons: { name: 'Carrier pigeons', era: 1, gold: 4000, seconds: 60, text: 'News from land near our cities arrives at once.' },
-  longbows: { name: 'Longbows', era: 1, gold: 4000, seconds: 60, text: 'Archer posts defend harder and cover more land.' },
+  medieval: { name: 'Medieval era', era: 0, gold: 400_000, seconds: 60, after: 5, text: 'Knights, crossbows, trebuchets and signal towers. More gold and troops.' },
+  iron: { name: 'Iron weapons', era: 0, gold: 150_000, seconds: 40, text: 'Our attacks lose 20% fewer troops.' },
+  relays: { name: 'Horse relays', era: 0, gold: 100_000, seconds: 40, text: 'Our riders bring news 60% faster.' },
+  walls: { name: 'Stone walls', era: 0, gold: 150_000, seconds: 40, text: 'Cities and garrisons defend harder.' },
+  castles: { name: 'Castles', era: 1, gold: 300_000, seconds: 45, text: 'Garrisons become castles: stronger, and guard a wider area.' },
+  pigeons: { name: 'Carrier pigeons', era: 1, gold: 200_000, seconds: 45, text: 'News from land near our cities arrives at once.' },
+  longbows: { name: 'Longbows', era: 1, gold: 200_000, seconds: 45, text: 'Archer posts defend harder and cover more land.' },
 };
 export const IRON_LOSS = 0.8;
 export const RELAY_SPEED = 1.6;

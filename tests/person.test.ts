@@ -24,6 +24,19 @@ const STYLE = process.env.PERSON_STYLE ?? 'casual';
 
 const PROFILE = STYLE === 'steady' ? { every: 20, ratio: 0.35, minShare: 0.35 } : { every: 30, ratio: 0.2, minShare: 0.25 };
 
+const SIZES = new WeakMap<GameMap, Map<number, number>>();
+/** Tiles in each piece of land. */
+function massSizes(map: GameMap): Map<number, number> {
+  let m = SIZES.get(map);
+  if (!m) {
+    m = new Map();
+    const mass = landmassOf(map);
+    for (let t = 0; t < map.size; t++) if (mass[t] >= 0) m.set(mass[t], (m.get(mass[t]) ?? 0) + 1);
+    SIZES.set(map, m);
+  }
+  return m;
+}
+
 /** One decision, the way a person would make it on the screen. */
 function play(g: Game, me: Player): void {
   const k = g.knowledge.get(me.id)!;
@@ -72,12 +85,18 @@ function play(g: Game, me: Player): void {
     } else if (!g.shipsOf(me.id).length && (boxed || g.tick % (PROFILE.every * 6) === 0)) {
       const mass = landmassOf(map);
       const ours = new Set(own.map((t) => mass[t]));
-      const route = nearestBeach(map, ports, (t) => {
+      // A person aims at the big lands across the sea first (a continent, not the nearest islet).
+      const sizes = massSizes(map);
+      const worth = (t: number) => {
         const o = k.owner[t];
         return o !== me.id && !ours.has(mass[t]) && (o === 0 || g.players[o].alive);
-      });
+      };
+      const route = nearestBeach(map, ports, (t) => worth(t) && sizes.get(mass[t])! >= 2000) ?? nearestBeach(map, ports, worth);
       // Like the screen: land never seen is an order into the unknown (no expected owner).
-      if (route) { g.handle(me.id, { type: 'attack', tile: route.landing, ratio: PROFILE.ratio * 1.5, ...(k.time[route.landing] >= 0 ? { expect: k.owner[route.landing] } : {}) }); return; }
+      if (route) {
+        g.handle(me.id, { type: 'attack', tile: route.landing, ratio: PROFILE.ratio * 1.5, ...(k.time[route.landing] >= 0 ? { expect: k.owner[route.landing] } : {}) });
+        return;
+      }
     }
   }
   // One click on the map: empty land first, then tribes, then the weakest country it can see.
@@ -109,7 +128,7 @@ describe.runIf(process.env.PERSON)(`a person on ${MAP}, ${LEVEL}`, () => {
       while (g.phase !== 'ended' && g.tick < limit) {
         g.step();
         if (g.tick % PROFILE.every === 0 && me.alive) play(g, me);
-        if (g.tick % (5 * 60 * TICKS_PER_SECOND) === 0) {
+        if (g.tick % (2 * 60 * TICKS_PER_SECOND) === 0) {
           const lead = g.players.filter((p) => p && p.alive && p.kind !== 'tribe').sort((a, b) => b.tiles - a.tiles)[0];
           marks.push(`${g.tick / 600}m you ${((me.tiles / map.playableTiles) * 100).toFixed(0)}% (${Math.round(me.troops / 1000)}k) lead ${lead.name} ${((lead.tiles / map.playableTiles) * 100).toFixed(0)}%`);
         }
