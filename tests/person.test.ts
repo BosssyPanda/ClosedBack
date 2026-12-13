@@ -12,11 +12,13 @@ import { writeFileSync } from 'node:fs';
 import { Game, Player } from '../src/game/game';
 import { GameMap } from '../src/game/map';
 import { loadMap } from '../src/map';
+import { landmassOf, nearestBeach, seaSizeAt } from '../src/game/ships';
 import { BUILDING_GAP, RESEARCH, TICKS_PER_SECOND, type Difficulty } from '../src/game/config';
 
 const MAP = process.env.PERSON_MAP ?? 'europe';
 const LEVEL = (process.env.PERSON_LEVEL ?? 'normal') as Difficulty;
 const SEEDS = Number(process.env.PERSON_SEEDS ?? 4);
+const FIRST = Number(process.env.PERSON_FIRST ?? 1);
 const LIMIT_MIN = Number(process.env.PERSON_MINUTES ?? 40);
 const STYLE = process.env.PERSON_STYLE ?? 'casual';
 
@@ -56,6 +58,26 @@ function play(g: Game, me: Player): void {
     }
   }
   if (me.troops / g.cap(me) < PROFILE.minShare) return;
+  // The sea: once nothing is left to take next to us (an island), or late on to reach islands and
+  // other shores, a port on the open sea and then one click on land across the water.
+  const boxed = !wild.length && !enemies.size;
+  if (boxed || (!wild.length && minute > 12)) {
+    const ports = g.portsOf(me.id);
+    if (!ports.length) {
+      if (me.gold >= g.costs(me).port) {
+        const coast = own.filter((t) => map.isCoast(t) && seaSizeAt(map, t) >= 400 && ![...k.buildings.keys()].some((b) => map.dist(b, t) < BUILDING_GAP + 1));
+        if (coast.length) { g.handle(me.id, { type: 'build', tile: coast[(g.tick * 13) % coast.length], building: 'port' }); return; }
+      }
+    } else if (!g.shipsOf(me.id).length && (boxed || g.tick % (PROFILE.every * 6) === 0)) {
+      const mass = landmassOf(map);
+      const ours = new Set(own.map((t) => mass[t]));
+      const route = nearestBeach(map, ports, (t) => {
+        const o = k.owner[t];
+        return o !== me.id && !ours.has(mass[t]) && (o === 0 || g.players[o].alive);
+      });
+      if (route) { g.handle(me.id, { type: 'attack', tile: route.landing, ratio: PROFILE.ratio * 1.5, expect: k.owner[route.landing] }); return; }
+    }
+  }
   // One click on the map: empty land first, then tribes, then the weakest country it can see.
   let tile = -1;
   if (wild.length) tile = wild[(g.tick * 31) % wild.length];
@@ -76,7 +98,7 @@ describe.runIf(process.env.PERSON)(`a person on ${MAP}, ${LEVEL}`, () => {
     const out: string[] = [`== ${MAP}, ${LEVEL}, ${STYLE} player, ${SEEDS} matches, ${LIMIT_MIN} min limit`];
     let wins = 0;
     const times: number[] = [];
-    for (let seed = 1; seed <= SEEDS; seed++) {
+    for (let seed = FIRST; seed < FIRST + SEEDS; seed++) {
       const g = new Game(map, { seed: seed * 7727, human: true, minutes: 0, difficulty: LEVEL });
       g.finishSpawn();
       const me = g.players[g.humanId];
@@ -93,7 +115,7 @@ describe.runIf(process.env.PERSON)(`a person on ${MAP}, ${LEVEL}`, () => {
       const won = g.result?.winner === me.id;
       if (won) { wins++; times.push(g.tick / 600); }
       const end = !g.result ? `nobody at 80% by ${LIMIT_MIN} min` : won ? `YOU WON at ${(g.tick / 600).toFixed(1)} min` : `${g.players[g.result.winner].name} won (${g.result.reason}) at ${(g.tick / 600).toFixed(1)} min`;
-      out.push(`seed ${seed}: ${end} | ${marks.join(' | ')}`);
+      out.push(`seed ${seed}: ${end} | ${marks.join(' | ')} | ports ${me.counts.port}`);
     }
     times.sort((a, b) => a - b);
     out.push(`wins ${wins}/${SEEDS}${times.length ? `, median win at ${times[Math.floor(times.length / 2)].toFixed(1)} min` : ''}`);

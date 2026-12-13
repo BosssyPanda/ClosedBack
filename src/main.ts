@@ -48,15 +48,16 @@ const UNIT_HELP: Record<UnitType, string> = {
   siege: 'Slow, but breaks garrisons and city walls. Costs gold. Needs a workshop.',
   scouts: 'A small party that rides into the fog and shows the land around it live for a while.',
 };
-const BUILD_ORDER: BuildingType[] = ['city', 'tower', 'garrison', 'stables', 'workshop'];
+const BUILD_ORDER: BuildingType[] = ['city', 'tower', 'garrison', 'stables', 'workshop', 'port'];
 /** Build keys sit on the row under the troop keys (Q–T). */
-const BUILD_KEYS: Record<string, BuildingType> = { z: 'city', x: 'tower', c: 'garrison', v: 'stables', b: 'workshop' };
+const BUILD_KEYS: Record<string, BuildingType> = { z: 'city', x: 'tower', c: 'garrison', v: 'stables', b: 'workshop', n: 'port' };
 const BUILD_INFO: Record<BuildingType, { name: string; note: string }> = {
   city: { name: 'City', note: 'More troops and gold' },
   tower: { name: 'Watchtower', note: 'See this area live' },
   garrison: { name: 'Garrison', note: 'Land nearby is hard to take' },
   stables: { name: 'Stables', note: 'Train cavalry' },
   workshop: { name: 'Workshop', note: 'Build siege engines' },
+  port: { name: 'Port', note: 'On the coast: ships carry troops across the sea' },
 };
 
 /** Puts the style's panel colours and legend swatches into CSS. */

@@ -83,6 +83,7 @@ export function buildingCost(type: BuildingType, owned: number): number {
     case 'garrison': return Math.min(4000, 600 + 500 * owned);
     case 'stables': return 1500;
     case 'workshop': return 2500;
+    case 'port': return Math.min(5000, 1500 + 1000 * owned);
   }
 }
 /** Stables and workshops: one is enough (if it is captured, build another). */
@@ -109,8 +110,12 @@ export const ATTACK_LOSS = 1.6; // attacker loss per tile, times defender troops
 /** Base loss per tile when taking someone's land, as a share of WILD_COST (before odds and forts). */
 export const HELD_BASE = 0.3;
 export const TRIBE_DEFENCE = 0.45; // tribes are easier to attack
-export const WILD_SPEED = 0.6;
-export const ENEMY_SPEED = 0.25;
+/**
+ * March speed (tiles per tick grow with the square root of the front). Halved on 13 Dec 2026
+ * (Cindy: there is only so fast you can react and click; she picked "marches move slower").
+ */
+export const WILD_SPEED = 0.3;
+export const ENEMY_SPEED = 0.125;
 export const MAX_TILES_PER_TICK = 60;
 /**
  * Odds (as in OpenFront): against a realm, the attacker's losses per tile are multiplied by
@@ -124,8 +129,30 @@ export const RUSH_MIN = 0.67;
 export const RUSH_MAX = 2.5;
 /** Share of a march's remaining troops that come home when it is pulled back. */
 export const RETREAT_KEEP = 0.8;
-/** Spearhead marches: how hard an attack pulls toward the spot you clicked (per tile of distance). */
-export const SPEARHEAD_PULL = 0.45;
+
+/**
+ * Ships (Cindy, 13 Dec 2026: crossing the sea needs a port, and ships sail anywhere from it, as in
+ * OpenFront). A ship carries troops from a port to the coast nearest the spot clicked, then they
+ * march inland. Landing is costly, as in Hearts of Iron (landing troops fight at a disadvantage).
+ */
+export const MAX_SHIPS = 3; // ships at sea at once, per realm (OpenFront: 3)
+export const SHIP_SPEED = 3; // sea tiles per second
+export const SHIP_MIN_TROOPS = 50;
+/** A ship lands on the coast nearest the spot clicked, at most this many tiles from it. */
+export const LANDING_RADIUS = 12;
+/** Taking the beach costs this many times what a tile normally costs. */
+export const LANDING_LOSS = 2;
+/**
+ * Spearhead marches: how hard an attack pulls toward the spot you clicked (per tile of distance).
+ * Kept low against COMPACT_*, so a march advances as a broad wedge, not a thin snaking strip
+ * (13 Dec 2026: was 0.45 with 0.5/0.35, which left strips about 9 times longer than wide).
+ */
+export const SPEARHEAD_PULL = 0.25;
+/** How much a march prefers tiles our land already wraps around (keeps conquests compact). */
+export const COMPACT_ORTHO = 1.5;
+export const COMPACT_DIAG = 0.8;
+/** Randomness in which tile a march takes next (ragged but natural borders). */
+export const MARCH_JITTER = 0.6;
 
 /** News. */
 export const RIDER_SPEED = 6; // tiles per second

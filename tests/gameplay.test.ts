@@ -96,7 +96,7 @@ describe('troop types', () => {
       const { g, me } = solo(7);
       grow(g, me);
       run(g, 300);
-      me.troops = 40000; // enough that the 3 s race measures speed, not running out of troops
+      me.troops = 100000; // enough that the 3 s race measures speed, not running out of troops
       const target = borderTileOf(g, me, 'wild');
       if (unit === 'cavalry') {
         g.handle(HUMAN, { type: 'attack', tile: target, ratio: 0.3, unit });
@@ -318,7 +318,7 @@ describe('spearhead marches', () => {
     expect(border).toBeGreaterThanOrEqual(0);
     const a = g.attacksBy(HUMAN)[0];
     const startD = map.dist(me.capital, target);
-    run(g, 40);
+    run(g, 80); // marches are slow (halved 13 Dec): 8 s
     // The head of the march has covered most of the way, far more than the march widened.
     expect(a.tip).toBeGreaterThanOrEqual(0);
     expect(map.dist(a.tip, target)).toBeLessThan(startD * 0.6);
