@@ -28,7 +28,8 @@ export class TerrainMarks {
         const g = map.ground[t];
         if (map.terrain[t] !== LAND || g === GROUND.PLAINS) continue;
         // Thin out: mountains are big symbols, forests and desert need fewer.
-        const keep = g === GROUND.MOUNTAINS ? 0.7 : g === GROUND.HILLS ? 0.45 : g === GROUND.FOREST ? 0.5 : 0.35;
+        // (Thinner since the ground is painted everywhere: the colour already says forest or hills.)
+        const keep = g === GROUND.MOUNTAINS ? 0.55 : g === GROUND.HILLS ? 0.28 : g === GROUND.FOREST ? 0.32 : 0.25;
         if (hash(x, y, 3) > keep) continue;
         // Keep symbols off the coast.
         if (!this.inland(tx, ty)) continue;

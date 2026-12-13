@@ -491,7 +491,8 @@ export class Renderer {
     const tileS = (t: number) => toS(s.map.x(t) + 0.5, s.map.y(t) + 0.5);
 
     // Forests, hills, mountains and desert as atlas symbols, when zoomed in.
-    timed('terrain', () => this.marks.draw(ctx, cam, W, H, this.dpr, (t) => s.time[t] >= 0));
+    // Forests, hills and peaks show everywhere: the ground is known, only who holds it is hidden.
+    timed('terrain', () => this.marks.draw(ctx, cam, W, H, this.dpr, () => true));
 
     // Live sight: dashed rings around our capital and watchtowers. Zoomed out they would only be
     // clutter (the bright land already shows what we see), so they fade away.

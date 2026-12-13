@@ -44,6 +44,7 @@ uniform float uDpr;
 uniform float uNow;      // seconds of game time
 uniform float uLive, uLiveTribe, uStale, uStaleOld, uStaleLift, uBorderDarken;
 uniform vec3 uStaleMix, uGlowYou, uSeaDeep, uCoast;
+uniform float uOwnedMute, uUnseenMute;
 
 in vec2 vUv;
 out vec4 outColor;
@@ -68,6 +69,11 @@ T tileAt(ivec2 c) {
 }
 
 vec4 palOf(int id) { return texelFetch(uPal, ivec2(id & 1023, 0), 0); }
+
+/** Takes colour out of the painted ground (under a realm's fill, or on land never seen). */
+vec3 mute(vec3 c, float k) {
+  return mix(c, vec3(dot(c, vec3(0.3, 0.59, 0.11))) * vec3(1.02, 1.0, 0.96), k);
+}
 
 float softLight(float b, float s) {
   if (s <= 0.5) return b - (1.0 - 2.0 * s) * b * (1.0 - b);
@@ -112,8 +118,11 @@ vec3 finish(vec3 col, vec2 p, vec2 uv, bool near, bool unseen) {
     }
     fogv /= 16.0;
   }
+  // The ground stays painted (its shape is known); only who holds it is hidden, under a light veil.
+  float unseenK = smoothstep(0.08, 0.7, fogv);
+  col = mute(col, uUnseenMute * unseenK);
   vec4 mt = texture(uMistTex, uv);
-  float mistA = smoothstep(0.08, 0.7, fogv) * mt.a * 0.95;
+  float mistA = unseenK * mt.a * 0.95;
   col = mix(col, mt.rgb, mistA);
 
   // ---- the edge of the map fades into the sea, like an atlas page margin
@@ -149,6 +158,7 @@ void main() {
       int kind = int(floor(pc.a * 255.0 + 0.5));
       float stale = here.live ? 0.0 : 1.0;
       vec3 rgb = mix(pc.rgb, uStaleMix, min(0.85, uStaleLift + 0.28 * fade) * stale);
+      col = mute(col, uOwnedMute);
       col = mix(col, rgb, mix(kind == 0 ? uLiveTribe : uLive, uStale - uStaleOld * fade, stale));
     }
     if (!here.land) col = texture(uSea, uv).rgb;
@@ -246,7 +256,7 @@ void main() {
       // Old news keeps the owner's colour but grows paler with age.
       rgb = mix(rgb, uStaleMix, min(0.85, uStaleLift + 0.28 * fadeV) * stale);
       float fillA = mix(kind == 0 ? uLiveTribe : uLive, uStale - uStaleOld * fadeV, stale);
-      if (side == 0) col = mix(col, rgb, fillA);
+      if (side == 0) col = mix(mute(col, uOwnedMute * clamp(sd + 0.5, 0.0, 1.0)), rgb, fillA);
       // Border line on this realm's side of the edge.
       col = mix(col, rgb * uBorderDarken, band(sd, bw) * mix(0.95, 0.8, stale));
       // Glow: gold round your own realm, a soft light edge round countries.
@@ -355,6 +365,8 @@ export class MapGL {
       ['uTiles', 'uPal', 'uFog', 'uPaper', 'uShade', 'uSea', 'uMistTex'].forEach((name, unit) => gl.uniform1i(u[name] ?? null, unit));
       gl.uniform2f(u.uMapSize, m.width, m.height);
       gl.uniform1f(u.uLive, pal.live);
+      gl.uniform1f(u.uOwnedMute, pal.ownedMute);
+      gl.uniform1f(u.uUnseenMute, pal.unseenMute);
       gl.uniform1f(u.uLiveTribe, pal.liveTribe);
       gl.uniform1f(u.uStale, pal.stale);
       gl.uniform1f(u.uStaleOld, pal.staleOld);

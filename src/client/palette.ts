@@ -13,6 +13,13 @@ export interface Palette {
   landLow: Rgb3; // river valleys and coastal plains
   landHigh: Rgb3; // highlands
   grain: number; // 0..1 strength of fine paper noise
+  /** Painted ground (Cindy, 13 Dec: unseen land is painted, not grey mist; owners stay hidden). */
+  paint: { plains: Rgb3; plainsDry: Rgb3; forest: Rgb3; hills: Rgb3; mountains: Rgb3; desert: Rgb3; rock: Rgb3; peak: Rgb3 };
+  /** How much of the ground's colour is taken away under a realm's fill, so realm colours stay true. */
+  ownedMute: number;
+  /** Land never seen: this much colour taken away, and the cloud texture's strength. */
+  unseenMute: number;
+  mistAlpha: number;
   relief: number; // 0..1 strength of the hill shading
   // Sea
   sea: Rgb3;
@@ -59,6 +66,13 @@ export const STYLE: Palette = {
   landLow: [190, 189, 160],
   landHigh: [214, 210, 201],
   grain: 0.07,
+  paint: {
+    plains: [158, 190, 110], plainsDry: [202, 193, 126], forest: [92, 134, 80], hills: [178, 167, 104],
+    mountains: [152, 144, 122], desert: [222, 201, 150], rock: [160, 151, 134], peak: [228, 224, 216],
+  },
+  ownedMute: 0.88,
+  unseenMute: 0.24,
+  mistAlpha: 0.36,
   relief: 1,
   sea: [54, 70, 87],
   seaDeep: [42, 56, 71],
