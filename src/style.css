@@ -150,6 +150,8 @@ button.on { border-color: var(--gold); color: var(--gold); }
 #minimap { width: 240px; height: 191px; display: block; cursor: pointer; border-radius: 2px; }
 
 #legend { right: 12px; bottom: 12px; padding: 9px 13px; font-size: 14px; display: grid; gap: 4px; color: var(--sub); }
+/* Narrower windows (the Claude viewer, a laptop with a side panel): the troop bar would cover the minimap and legend, so they sit above it. */
+@media (max-width: 1400px) { #minibox, #legend { bottom: 84px; } }
 .sw { display: inline-block; width: 14px; height: 14px; border-radius: 2px; margin-right: 8px; vertical-align: -2px; }
 .sw.live { background: var(--sw-live); }
 .sw.stale { background: var(--sw-stale); }
