@@ -109,8 +109,12 @@ export const ATTACK_LOSS = 1.6; // attacker loss per tile, times defender troops
 /** Base loss per tile when taking someone's land, as a share of WILD_COST (before odds and forts). */
 export const HELD_BASE = 0.3;
 export const TRIBE_DEFENCE = 0.45; // tribes are easier to attack
-export const WILD_SPEED = 0.6;
-export const ENEMY_SPEED = 0.25;
+/**
+ * March speed (tiles per tick grow with the square root of the front). Halved on 13 Dec 2026
+ * (Cindy: there is only so fast you can react and click; she picked "marches move slower").
+ */
+export const WILD_SPEED = 0.3;
+export const ENEMY_SPEED = 0.125;
 export const MAX_TILES_PER_TICK = 60;
 /**
  * Odds (as in OpenFront): against a realm, the attacker's losses per tile are multiplied by

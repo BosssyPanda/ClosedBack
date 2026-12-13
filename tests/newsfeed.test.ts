@@ -191,7 +191,8 @@ describe('the news feed', () => {
     }
     const perMin = feed.cardsShown / minutes;
     // Enough happened for the test to mean something (if the rules change, pick a busier seed or start).
-    expect(raw, 'too quiet a match to test the feed').toBeGreaterThan(150);
+    // (Marches were halved in speed on 13 Dec, so a match makes fewer reports: 125 here then.)
+    expect(raw, 'too quiet a match to test the feed').toBeGreaterThan(100);
     expect(maxShown).toBeLessThanOrEqual(4);
     // Many reports a minute; the screen shows a handful of cards a minute.
     expect(feed.cardsShown).toBeLessThan(raw / 3);

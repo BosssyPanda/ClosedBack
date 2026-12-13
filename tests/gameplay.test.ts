@@ -318,7 +318,7 @@ describe('spearhead marches', () => {
     expect(border).toBeGreaterThanOrEqual(0);
     const a = g.attacksBy(HUMAN)[0];
     const startD = map.dist(me.capital, target);
-    run(g, 40);
+    run(g, 80); // marches are slow (halved 13 Dec): 8 s
     // The head of the march has covered most of the way, far more than the march widened.
     expect(a.tip).toBeGreaterThanOrEqual(0);
     expect(map.dist(a.tip, target)).toBeLessThan(startD * 0.6);

@@ -64,6 +64,8 @@ export interface Attack {
   taken: number;
   focus: number;
   unit: UnitType;
+  /** Part of a tile carried over from the last tick (slow marches). */
+  carry?: number;
   /** Head of the march: the tile taken nearest to the focus so far (-1 = none yet). */
   tip: number;
   tipD: number;
@@ -814,7 +816,10 @@ export class Game {
       const odds = def ? Math.min(worst, Math.max(ODDS_MIN, def.troops / Math.max(1, a.troops))) : 1;
       const rush = def ? Math.min(RUSH_MAX, Math.max(RUSH_MIN, a.troops / Math.max(1, def.troops))) : 1;
       const speed = (!def ? WILD_SPEED : def.kind === 'tribe' ? (WILD_SPEED + ENEMY_SPEED) / 2 : ENEMY_SPEED) * unitSp * rush;
-      const want = Math.min(MAX_TILES_PER_TICK, Math.max(1, Math.ceil(Math.sqrt(a.heap.size) * speed)));
+      // Fractions carry over to the next tick, so slow marches really are slow on small fronts too.
+      a.carry = (a.carry ?? 0) + Math.sqrt(a.heap.size) * speed;
+      const want = Math.min(MAX_TILES_PER_TICK, Math.floor(a.carry));
+      a.carry -= want;
       const lossMult = this.unitLoss(att, a.unit);
       let got = 0, tries = want * 4, ended = false;
       while (got < want && tries-- > 0) {
