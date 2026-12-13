@@ -31,6 +31,8 @@ export interface Player {
   spawned: boolean;
   /** Tick the capital last moved (one "capital has fallen" report per tick at most). */
   capitalMovedTick?: number;
+  /** Spots where an order found our news was old; the troops look there on the next tick. */
+  looks?: number[];
   troops: number;
   gold: number;
   tiles: number;
@@ -383,12 +385,44 @@ export class Game {
     };
     this.fillFront(a, p);
     if (a.heap.size === 0) {
-      p.toast = 'Our troops could not reach that land from our borders.';
+      // Our news was old: the troops go to what we believe is our border there, see who holds
+      // the land, and come back.
+      if (expect !== undefined) (p.looks ??= []).push(tile);
+      p.toast = expect !== undefined && this.owner[tile] !== expect
+        ? 'Our troops found that land in other hands and held back. Look again.'
+        : 'Our troops could not reach that land from our borders.';
       return;
     }
     p.troops -= troops;
     p.gold -= gold;
     this.attacks.push(a);
+  }
+
+  /** Tiles each player learned this tick from troops that held back (for tests and the referee). */
+  readonly looked = new Map<number, Set<number>>();
+
+  /**
+   * Orders that found old news: the troops look near the spot, at land the player has a reason to
+   * see there (land they believe is theirs, and land touching what really is theirs).
+   */
+  private lookAround(): void {
+    this.looked.clear();
+    for (const p of this.players) {
+      if (!p?.looks) continue;
+      const k = this.knowledge.get(p.id);
+      const seen = new Set<number>();
+      for (const tile of p.looks) {
+        if (!k || !p.alive) break;
+        this.map.forRadius(tile, 4, (t) => {
+          if (this.owner[t] === p.id) return;
+          let see = k.owner[t] === p.id;
+          if (!see) this.map.forNeighbors(t, (n) => { if (this.owner[n] === p.id) see = true; });
+          if (see) { k.set(t, this.owner[t], this.tick); seen.add(t); }
+        });
+      }
+      p.looks = undefined;
+      if (seen.size) this.looked.set(p.id, seen);
+    }
   }
 
   /** (Re)builds a march's front: every tile of its target touching our land, ranked toward its focus. */
@@ -673,6 +707,7 @@ export class Game {
     this.moveScouts();
     this.runAttacks();
     this.flushChanges();
+    this.lookAround();
     this.news();
     for (const p of this.players) {
       if (!p || !p.alive) continue;

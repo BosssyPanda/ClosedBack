@@ -341,14 +341,14 @@ describe('ground', () => {
 });
 
 describe('match clock', () => {
-  it('World matches have a 20 to 30 minute clock; other maps use the default clock', () => {
-    expect(MATCH_MINUTES.world).toBeGreaterThanOrEqual(20);
-    expect(MATCH_MINUTES.world).toBeLessThanOrEqual(30);
-    expect(new Game(map, { seed: 1, human: true }).endTick).toBe(DEFAULT_MATCH_MINUTES ? DEFAULT_MATCH_MINUTES * 600 : -1);
-    expect(new Game(map, { seed: 1, human: true, minutes: 0 }).endTick).toBe(-1);
+  it('no map has a clock: a match ends only when a realm holds 80% (Cindy, 13 Dec)', () => {
+    expect(Object.keys(MATCH_MINUTES)).toEqual([]);
+    expect(DEFAULT_MATCH_MINUTES).toBe(0);
+    expect(new Game(map, { seed: 1, human: true }).endTick).toBe(-1);
+    expect(viewFor(new Game(map, { seed: 1, human: true }), HUMAN).endTick).toBeUndefined();
   });
 
-  it('when time runs out the biggest realm wins, after a warning, and people can play on', () => {
+  it('a clock, if a mode ever sets one, ends with the biggest realm winning and play can go on', () => {
     const g = new Game(map, { seed: 23, human: true, minutes: 1.5 });
     g.handle(HUMAN, { type: 'spawn', tile: at(47, 2) });
     expect(g.endTick).toBe(900);
