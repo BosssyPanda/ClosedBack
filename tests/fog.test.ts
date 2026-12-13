@@ -87,6 +87,9 @@ describe('fog of war', () => {
         canUse: (q: Player, u: UnitType) => g.canUse(q, u),
         unitGold: (u: UnitType, n: number) => g.unitGold(u, n),
         attacksBy: (id: number) => g.attacksBy(id),
+        // Fair to know: enemy columns inside its own borders, and troops of neighbours it watches.
+        marchesOn: (id: number) => { expect(id).toBe(p.id); return g.marchesOn(id); },
+        troopsOf: (id: number) => { expect(k.live.some((v, t) => v && g.owner[t] === id)).toBe(true); return g.troopsOf(id); },
         scoutsOf: (id: number) => g.scoutsOf(id),
         handle: (_id: number, intent: Intent) => intents.push(intent),
         startAttack: (_id: number, tile: number, ratio: number, unit: UnitType) => intents.push({ type: 'attack', tile, ratio, unit }),

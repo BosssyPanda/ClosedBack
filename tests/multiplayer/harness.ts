@@ -117,15 +117,16 @@ export class Bot {
     const own = [...s.own];
     if (!own.length) return;
     const m = this.gmap, roll = this.rng.next();
+    // Gold is scarce now (OpenFront-like pace): stables first, so cavalry gets tried in time.
+    if (this.newRules && !me.counts.stables && me.gold >= me.costs.stables && roll < 0.3) {
+      await this.send({ type: 'build', tile: this.rng.pick(own), building: 'stables' });
+      return;
+    }
     if (me.gold >= me.costs.tower && roll < 0.2) {
       await this.send({ type: 'build', tile: this.rng.pick(own), building: 'tower' });
       return;
     }
     if (!this.newRules) return this.march(0.4);
-    if (!me.counts.stables && me.gold >= me.costs.stables && roll < 0.3) {
-      await this.send({ type: 'build', tile: this.rng.pick(own), building: 'stables' });
-      return;
-    }
     if (!me.research && !me.done.includes('relays') && me.gold >= RESEARCH.relays.gold && roll < 0.35) {
       await this.send({ type: 'research', item: 'relays' });
       return;
@@ -139,7 +140,8 @@ export class Bot {
         if (m.isLand(t) && s.owner[t] !== s.you) { await this.send({ type: 'scout', tile: t }); return; }
       }
     }
-    if (me.posts.length < 2 && me.troops > MIN_POST_TROOPS * 3 && roll < 0.5) {
+    // One post is enough to try the rule (more would keep feeding the same post and starve the bot).
+    if (me.posts.length < 1 && me.troops > MIN_POST_TROOPS * 3 && roll < 0.5) {
       const edge = own.find((t) => { let e = false; m.forNeighbors(t, (n) => { if (m.isLand(n) && s.owner[n] !== s.you) e = true; }); return e; });
       if (edge !== undefined) { await this.send({ type: 'post', tile: edge, ratio: 0.1 }); return; }
     }
