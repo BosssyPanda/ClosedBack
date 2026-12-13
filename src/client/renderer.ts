@@ -1,13 +1,14 @@
 import { LAND } from '../game/map';
 import { buildBaseLayers } from './basemap';
+import type { Palette } from './palette';
 import type { ClientState } from './state';
 
-const PAPER = { r: 236, g: 222, b: 189 }; // matches the paper in basemap.ts
-const INK = '#4a3724';
+let INK = '#111827';
+let TOKEN = '#ffffff';
 
 export interface Camera { x: number; y: number; zoom: number } // x,y = map tile at screen centre; zoom = px per tile
 
-/** Draws the parchment map, territory washes, buildings, riders and labels on one canvas. */
+/** Draws the base map, territory washes, buildings, riders and labels on one canvas. */
 export class Renderer {
   readonly canvas: HTMLCanvasElement;
   private ctx: CanvasRenderingContext2D;
@@ -25,12 +26,14 @@ export class Renderer {
   flash: { tile: number; until: number } | null = null;
   private dpr = 1;
 
-  constructor(canvas: HTMLCanvasElement, private s: ClientState) {
+  constructor(canvas: HTMLCanvasElement, private s: ClientState, private pal: Palette) {
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d')!;
-    const base = buildBaseLayers(s.map);
+    const base = buildBaseLayers(s.map, pal);
     this.paper = base.paper;
     this.sea = base.sea;
+    INK = pal.ink;
+    TOKEN = pal.token;
     this.terr = document.createElement('canvas');
     this.terr.width = s.map.width;
     this.terr.height = s.map.height;
@@ -40,6 +43,16 @@ export class Renderer {
     this.cam = { x: s.map.width / 2, y: s.map.height / 2, zoom: 2 };
     this.resize();
     this.fit();
+  }
+
+  setPalette(pal: Palette): void {
+    this.pal = pal;
+    const base = buildBaseLayers(this.s.map, pal);
+    this.paper = base.paper;
+    this.sea = base.sea;
+    INK = pal.ink;
+    TOKEN = pal.token;
+    this.s.territoryDirty = true;
   }
 
   resize(): void {
@@ -99,8 +112,10 @@ export class Renderer {
 
   /** Repaints the territory washes from what the player knows. */
   private paintTerritory(): void {
-    const s = this.s, m = s.map, w = m.width;
+    const s = this.s, m = s.map, w = m.width, pal = this.pal;
     const pix = this.terrPix;
+    const [ur, ug, ub, ua] = pal.unexplored;
+    const mixTo = pal.staleMix;
     const sums = new Map<number, { x: number; y: number; n: number; live: number }>();
     const cell = 24;
     const cellsX = Math.ceil(m.width / cell);
@@ -109,7 +124,7 @@ export class Renderer {
     for (let t = 0; t < m.size; t++) {
       if (m.terrain[t] !== LAND) { pix[t] = 0; continue; }
       const tm = s.time[t];
-      if (tm < 0) { pix[t] = rgba(110, 85, 60, 0.13); continue; } // never seen
+      if (tm < 0) { pix[t] = rgba(ur, ug, ub, ua); continue; } // never seen
       const o = s.owner[t];
       if (o === 0) { pix[t] = 0; continue; }
       const p = s.players.get(o);
@@ -124,19 +139,22 @@ export class Renderer {
       let { r, g, b } = p.rgb;
       let a: number;
       if (live) {
-        a = border ? 0.95 : 0.68;
+        a = border ? pal.liveBorder : pal.live;
       } else {
         // Old news keeps the owner's colour but grows paler with age.
         const age = Math.min(120, (s.tick - tm) / 10);
         const fade = age / 120;
-        const mix = 0.08 + 0.22 * fade;
-        r = r * (1 - mix) + PAPER.r * mix; g = g * (1 - mix) + PAPER.g * mix; b = b * (1 - mix) + PAPER.b * mix;
-        a = border ? 0.8 - 0.25 * fade : 0.4 - 0.14 * fade;
+        const mix = Math.min(0.85, pal.staleLift + 0.25 * fade);
+        r = r * (1 - mix) + mixTo[0] * mix; g = g * (1 - mix) + mixTo[1] * mix; b = b * (1 - mix) + mixTo[2] * mix;
+        a = (border ? pal.staleBorder : pal.stale) - pal.staleOld * fade;
         const c = Math.floor(x / cell) + Math.floor(y / cell) * cellsX;
         ageSum[c] += (s.tick - tm) / 10;
         ageN[c]++;
       }
-      if (border) { r *= 0.62; g *= 0.62; b *= 0.62; }
+      if (border) {
+        if (pal.border === 'darken') { r *= 0.62; g *= 0.62; b *= 0.62; }
+        else { r = r + (255 - r) * 0.45; g = g + (255 - g) * 0.45; b = b + (255 - b) * 0.45; }
+      }
       pix[t] = rgba(r, g, b, a);
       let e = sums.get(o);
       if (!e) { e = { x: 0, y: 0, n: 0, live: 0 }; sums.set(o, e); }
@@ -161,13 +179,13 @@ export class Renderer {
     if (s.territoryDirty || performance.now() - this.lastPaint > 1000) this.paintTerritory();
     const W = window.innerWidth, H = window.innerHeight;
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
-    ctx.fillStyle = '#d9c7a0';
+    ctx.fillStyle = this.pal.ui['--bg'];
     ctx.fillRect(0, 0, W, H);
     const ox = W / 2 - cam.x * cam.zoom, oy = H / 2 - cam.y * cam.zoom;
     const mw = s.map.width * cam.zoom, mh = s.map.height * cam.zoom;
     ctx.imageSmoothingEnabled = true;
     ctx.drawImage(this.paper, ox, oy, mw, mh);
-    ctx.globalCompositeOperation = 'multiply';
+    ctx.globalCompositeOperation = this.pal.blend;
     ctx.imageSmoothingEnabled = cam.zoom < 6;
     ctx.drawImage(this.terr, ox, oy, mw, mh);
     ctx.globalCompositeOperation = 'source-over';
@@ -180,8 +198,9 @@ export class Renderer {
     // Live sight: dashed ink circles around our capital and watchtowers.
     ctx.save();
     ctx.setLineDash([6, 5]);
-    ctx.lineWidth = 1.5;
-    ctx.strokeStyle = 'rgba(74,55,36,0.55)';
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = INK;
+    ctx.globalAlpha = 0.6;
     for (const src of s.sightSources) {
       const [x, y] = tileS(src.tile);
       ctx.beginPath();
@@ -192,14 +211,16 @@ export class Renderer {
 
     // How old the news is, written on faded areas.
     if (cam.zoom >= 3.2) {
-      ctx.font = 'italic 12px "IM Fell English", Georgia, serif';
+      ctx.font = `500 12px ${this.pal.mapFont}`;
       ctx.textAlign = 'center';
-      ctx.fillStyle = 'rgba(74,55,36,0.7)';
+      ctx.fillStyle = INK;
+      ctx.globalAlpha = 0.7;
       for (const a of this.ages) {
         const [x, y] = toS(a.x, a.y);
         if (x < -40 || y < -20 || x > W + 40 || y > H + 20) continue;
         ctx.fillText(`news ${formatShortAge(a.age)} old`, x, y);
       }
+      ctx.globalAlpha = 1;
     }
 
     // Buildings.
@@ -226,11 +247,12 @@ export class Renderer {
       const x = x0 + (x1 - x0) * f, y = y0 + (y1 - y0) * f;
       ctx.save();
       ctx.setLineDash([2, 4]);
-      ctx.strokeStyle = 'rgba(74,55,36,0.6)';
+      ctx.strokeStyle = INK;
+      ctx.globalAlpha = 0.6;
       ctx.lineWidth = 1.2;
       ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x, y); ctx.stroke();
       ctx.restore();
-      drawRider(ctx, x, y, Math.atan2(y1 - y0, x1 - x0));
+      drawRider(ctx, x, y, Math.atan2(y1 - y0, x1 - x0), s.players.get(s.you)?.color ?? '#1f6feb');
     }
 
     // Names on known territory.
@@ -243,19 +265,22 @@ export class Renderer {
       if (size < 11.5 && p.kind === 'tribe') continue;
       const [x, ly] = toS(l.x, l.y);
       const y = ly + size * 0.9; // sit below the capital or city icon
-      ctx.font = `${p.kind === 'tribe' ? 'italic ' : ''}${Math.round(size)}px "IM Fell English", Georgia, serif`;
-      ctx.lineWidth = 3;
-      ctx.strokeStyle = 'rgba(240,228,200,0.75)';
-      ctx.fillStyle = l.stale ? 'rgba(60,44,28,0.65)' : 'rgba(45,32,20,0.95)';
+      ctx.font = `${p.kind === 'tribe' ? 500 : 700} ${Math.round(size)}px ${this.pal.mapFont}`;
+      ctx.lineWidth = 3.5;
+      ctx.lineJoin = 'round';
+      ctx.strokeStyle = this.pal.labelStroke;
+      ctx.fillStyle = this.pal.labelFill;
+      ctx.globalAlpha = l.stale ? 0.75 : 1;
       const text = l.id === s.you ? 'Your realm' : p.name;
       ctx.strokeText(text, x, y);
       ctx.fillText(text, x, y);
     }
+    ctx.globalAlpha = 1;
 
     // Hover and flash rings.
     if (this.hover >= 0) {
       const [x, y] = tileS(this.hover);
-      ctx.strokeStyle = 'rgba(40,28,16,0.8)';
+      ctx.strokeStyle = INK;
       ctx.lineWidth = 1.5;
       const r = Math.max(4, cam.zoom * 0.8);
       ctx.strokeRect(x - r, y - r, r * 2, r * 2);
@@ -342,16 +367,16 @@ function drawStar(ctx: CanvasRenderingContext2D, x: number, y: number, r: number
 }
 
 /** A small rider token: horse and flag, facing where it rides. */
-function drawRider(ctx: CanvasRenderingContext2D, x: number, y: number, angle: number): void {
+function drawRider(ctx: CanvasRenderingContext2D, x: number, y: number, angle: number, flag: string): void {
   ctx.save();
   ctx.translate(x, y);
   const flip = Math.cos(angle) < 0 ? -1 : 1;
   ctx.scale(flip, 1);
-  ctx.fillStyle = '#f3e6c8';
-  ctx.strokeStyle = INK;
-  ctx.lineWidth = 1.3;
+  ctx.fillStyle = TOKEN;
+  ctx.strokeStyle = flag;
+  ctx.lineWidth = 2;
   ctx.beginPath();
-  ctx.arc(0, 0, 9, 0, Math.PI * 2);
+  ctx.arc(0, 0, 9.5, 0, Math.PI * 2);
   ctx.fill();
   ctx.stroke();
   ctx.fillStyle = INK;
@@ -365,12 +390,12 @@ function drawRider(ctx: CanvasRenderingContext2D, x: number, y: number, angle: n
   ctx.beginPath(); // rider
   ctx.arc(-0.5, -2.6, 1.6, 0, Math.PI * 2);
   ctx.fill();
-  ctx.strokeStyle = '#1f5fbf';
+  ctx.strokeStyle = flag;
   ctx.lineWidth = 1.2;
   ctx.beginPath(); // pennant
   ctx.moveTo(-2, -2); ctx.lineTo(-3, -8);
   ctx.stroke();
-  ctx.fillStyle = '#1f5fbf';
+  ctx.fillStyle = flag;
   ctx.beginPath();
   ctx.moveTo(-3, -8); ctx.lineTo(-6.5, -7); ctx.lineTo(-2.7, -5.8);
   ctx.fill();

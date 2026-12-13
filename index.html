@@ -4,10 +4,10 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>ClosedBack news prototype</title>
-  <meta name="claude:search" content="A browser strategy game prototype on a painted parchment map of ancient Europe. You grow your realm against tribes and AI countries, but news of enemy attacks on your land arrives late, carried by riders, unless a watchtower sees it. Territory game in the style of a land-grab .io game with fog of war." />
+  <meta name="claude:search" content="A browser strategy game prototype on a colourful map of ancient Europe, with three visual styles to choose from. You grow your realm against tribes and AI countries, but news of enemy attacks on your land arrives late, carried by riders, unless a watchtower sees it. Territory game in the style of a land-grab .io game with fog of war." />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=IM+Fell+English:ital@0;1&family=Alegreya+Sans:wght@400;500;700&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700&family=Fredoka:wght@500;600;700&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="/src/style.css" />
 </head>
 <body>
@@ -15,30 +15,32 @@
 
   <div id="hud" class="panel" hidden>
     <div class="stat" title="Troops you have now, out of the most your land can feed. Always live.">
-      <span class="ico" data-ico="troops"></span><span class="lbl">Troops</span>
+      <span class="ico badge troops" data-ico="troops"></span><span class="lbl">Troops</span>
       <b id="troops">0</b><span class="sub" id="troopcap"></span>
       <span class="bar"><span id="troopbar"></span></span>
     </div>
     <div class="stat" title="Gold for buildings. Always live.">
-      <span class="ico" data-ico="gold"></span><span class="lbl">Gold</span>
+      <span class="ico badge gold" data-ico="gold"></span><span class="lbl">Gold</span>
       <b id="gold">0</b><span class="sub" id="goldrate"></span>
     </div>
     <div class="stat" title="Share of the map you hold, as far as your news tells you. 80% wins.">
-      <span class="ico" data-ico="land"></span><span class="lbl">Land</span>
+      <span class="ico badge land" data-ico="land"></span><span class="lbl">Land</span>
       <b id="land">0%</b><span class="sub">of 80%</span>
     </div>
     <div class="stat" title="Match time">
-      <span class="ico" data-ico="clock"></span><b id="clock">0:00</b>
+      <span class="ico badge clock" data-ico="clock"></span><b id="clock">0:00</b>
     </div>
     <ul id="marches"></ul>
   </div>
 
   <div id="controls" class="panel" hidden>
-    <span class="lbl">Attack size</span>
-    <button data-ratio="0.25"><span class="key">1</span>25%</button>
-    <button data-ratio="0.5" class="on"><span class="key">2</span>50%</button>
-    <button data-ratio="0.75"><span class="key">3</span>75%</button>
+    <span class="ico badge troops" data-ico="sword"></span>
+    <label for="ratio" class="lbl">Send</label>
+    <input id="ratio" type="range" min="1" max="100" step="1" value="50" title="How much of your army each march takes. Keys 1 to 9 and 0." />
+    <b id="ratioval">50%</b>
+    <span class="sub" id="ratiotroops"></span>
     <span class="sep"></span>
+    <button id="style" title="Switch visual style"><span class="ico" data-ico="palette"></span><span id="stylelbl">Style</span></button>
     <button id="pause"><span class="ico" data-ico="pause"></span><span id="pauselbl">Pause</span></button>
   </div>
 
@@ -48,9 +50,9 @@
   </aside>
 
   <div id="legend" class="panel" hidden>
-    <div><span class="sw live"></span>Bright land: you see it live (dashed circles)</div>
-    <div><span class="sw stale"></span>Faded land: old news; the older, the paler</div>
-    <div><span class="sw unknown"></span>Brown haze: never seen</div>
+    <div><span class="sw live"></span>Strong colour: you see it live (dashed circles)</div>
+    <div><span class="sw stale"></span>Pale colour: old news; the older, the paler</div>
+    <div><span class="sw unknown"></span>Haze: never seen</div>
     <div><span class="sw rider"></span>Rider: news on its way to your capital</div>
   </div>
 
@@ -68,7 +70,8 @@
         <li><span class="ico" data-ico="rider"></span>Riders bring news from lands you cannot see. Watchtowers see live.</li>
         <li><span class="ico" data-ico="land"></span>Hold 80% of the land to win.</li>
       </ul>
-      <button id="go" disabled>Painting the map…</button>
+      <div class="styles" id="styles"></div>
+      <button id="go" disabled>Drawing the map…</button>
       <p class="small">Milestone 1 test build. Desktop browsers. Drag to move the map, scroll to zoom.</p>
     </div>
   </div>

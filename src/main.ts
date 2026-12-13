@@ -5,27 +5,67 @@ import { connectSolo, Connection } from './client/connection';
 import { Renderer } from './client/renderer';
 import { ClientState, formatAge, formatNumber } from './client/state';
 import { ICONS } from './client/icons';
+import { PALETTES, Palette, paletteById } from './client/palette';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 
 for (const el of document.querySelectorAll<HTMLElement>('[data-ico]')) el.innerHTML = ICONS[el.dataset.ico!] ?? '';
 
 const map = new GameMap(EUROPE);
-const state = new ClientState(map);
-let renderer: Renderer;
+let pal: Palette = paletteById(loadStyle());
+const state = new ClientState(map, pal);
+let renderer: Renderer | undefined;
 let conn: Connection | null = null;
 let ratio = 0.5;
 let bannerTimer = 0;
 
+function loadStyle(): string | null {
+  try { return localStorage.getItem('closedback-style'); } catch { return null; }
+}
+
+/** Switches the whole look: map, players' colours and panels. */
+function applyPalette(next: Palette): void {
+  pal = next;
+  const root = document.documentElement.style;
+  for (const [k, v] of Object.entries(pal.ui)) root.setProperty(k, v);
+  const h = parseInt(pal.human.slice(1), 16);
+  const [r, g, b] = [(h >> 16) & 255, (h >> 8) & 255, h & 255];
+  const m = pal.staleMix;
+  root.setProperty('--sw-live', pal.human);
+  // Same sum the map uses for one-minute-old news, laid over plain land.
+  const mix = Math.min(0.85, pal.staleLift + 0.125), a = pal.stale - pal.staleOld * 0.5;
+  const sw = [r, g, b].map((c, i) => Math.round((c * (1 - mix) + m[i] * mix) * a + pal.land[i] * (1 - a)));
+  root.setProperty('--sw-stale', `rgb(${sw.join(',')})`);
+  const u = pal.unexplored;
+  root.setProperty('--sw-unknown', `rgb(${Math.round(pal.land[0] * (1 - u[3]) + u[0] * u[3])},${Math.round(pal.land[1] * (1 - u[3]) + u[1] * u[3])},${Math.round(pal.land[2] * (1 - u[3]) + u[2] * u[3])})`);
+  state.setPalette(pal);
+  renderer?.setPalette(pal);
+  $('stylelbl').textContent = pal.name;
+  document.querySelectorAll<HTMLButtonElement>('#styles button').forEach((btn) => btn.classList.toggle('on', btn.dataset.style === pal.id));
+  try { localStorage.setItem('closedback-style', pal.id); } catch { /* not saved */ }
+}
+
+function buildStylePicker(): void {
+  $('styles').innerHTML = PALETTES.map((p) => {
+    const sw = [`rgb(${p.land.join(',')})`, `rgb(${p.sea.join(',')})`, p.human, p.countries.Rome, p.countries.Macedon, p.countries.Britannia, p.tribes[0]];
+    return `<button data-style="${p.id}"><span class="swatch">${sw.map((c) => `<span style="background:${c}"></span>`).join('')}</span><span>${esc(p.name)}</span><small>${esc(p.blurb)}</small></button>`;
+  }).join('');
+  document.querySelectorAll<HTMLButtonElement>('#styles button').forEach((btn) => {
+    btn.onclick = () => applyPalette(paletteById(btn.dataset.style!));
+  });
+}
+
 async function boot(): Promise<void> {
   // Let the old-map font load so the map labels use it (give up after 2 s).
+  buildStylePicker();
+  applyPalette(pal);
   try {
     await Promise.race([
-      Promise.all([document.fonts.load('italic 20px "IM Fell English"'), document.fonts.load('20px "IM Fell English"')]),
+      Promise.all([document.fonts.load('600 20px "Outfit"'), document.fonts.load('600 20px "Fredoka"')]),
       new Promise((r) => setTimeout(r, 2000)),
     ]);
-  } catch { /* fall back to Georgia */ }
-  renderer = new Renderer($('map') as HTMLCanvasElement, state);
+  } catch { /* fall back to system fonts */ }
+  renderer = new Renderer($('map') as HTMLCanvasElement, state, pal);
   requestAnimationFrame(frame);
   const go = $<HTMLButtonElement>('go');
   go.disabled = false;
@@ -51,8 +91,8 @@ function onMessage(msg: ServerMessage): void {
   const fresh = state.apply(msg);
   if (wasSpawn && state.phase === 'playing') {
     hideBanner();
-    if (state.me && state.me.capital >= 0) renderer.centerOn(state.me.capital);
-    renderer.cam.zoom = Math.max(renderer.cam.zoom, 3);
+    if (state.me && state.me.capital >= 0) renderer?.centerOn(state.me.capital);
+    if (renderer) renderer.cam.zoom = Math.max(renderer.cam.zoom, 3);
   }
   if (msg.toast) showBanner(msg.toast, 3000);
   if (fresh.length) addReports(fresh);
@@ -78,6 +118,14 @@ function updateHud(): void {
     .map((a) => `<li>Marching into <b>${esc(a.target ? state.name(a.target) : 'empty land')}</b>: ${formatNumber(a.troops)} troops, ${a.taken} tiles taken</li>`)
     .join('');
   $('pauselbl').textContent = state.paused ? 'Resume' : 'Pause';
+  showRatio();
+}
+
+function showRatio(): void {
+  $('ratioval').textContent = `${Math.round(ratio * 100)}%`;
+  $('ratiotroops').textContent = state.me ? `${formatNumber(Math.floor(state.me.troops * ratio))} troops` : '';
+  const input = $<HTMLInputElement>('ratio');
+  if (Number(input.value) !== Math.round(ratio * 100)) input.value = String(Math.round(ratio * 100));
 }
 
 const KIND_LABEL: Record<Report['kind'], string> = {
@@ -126,7 +174,7 @@ function addReports(list: Report[]): void {
     const age = r.ageSec > 0 ? `news ${formatAge(Math.round(r.ageSec))} old` : 'live';
     li.innerHTML = `<span class="ico">${ICONS[KIND_ICON[r.kind]]}</span><div><div class="txt"></div><div class="meta">${KIND_LABEL[r.kind]} · ${age} · arrived ${when}</div></div>`;
     li.querySelector('.txt')!.textContent = r.text;
-    if (r.tile >= 0) li.onclick = () => { renderer.centerOn(r.tile); renderer.flash = { tile: r.tile, until: performance.now() + 1500 }; };
+    if (r.tile >= 0) li.onclick = () => { renderer?.centerOn(r.tile); if (renderer) renderer.flash = { tile: r.tile, until: performance.now() + 1500 }; };
     ol.prepend(li);
     lastGroup = r.kind === 'rider' && r.attacker !== undefined
       ? { li, attacker: r.attacker, tick: r.tick, tiles: r.tiles ?? 0, places: r.place ? [r.place] : [], riders: 1, minAge: r.ageSec, maxAge: r.ageSec }
@@ -193,8 +241,8 @@ function openMenu(tile: number, sx: number, sy: number): void {
     const verb = !seen ? 'March into the unknown' : o === 0 ? 'Settle this land' : `Attack ${state.name(o)}`;
     const troops = Math.floor(me.troops * ratio);
     html = `<div class="head"><b>${esc(who)}</b><span>near ${esc(town)} · ${age}</span></div>
-      <button data-act="attack"><span class="ico">${ICONS.sword}</span>${esc(verb)}<span class="cost">${formatNumber(troops)} troops</span></button>
-      <div class="ratios">${[0.25, 0.5, 0.75].map((r) => `<button data-ratio="${r}" class="${r === ratio ? 'on' : ''}">${r * 100}%</button>`).join('')}</div>`;
+      <button data-act="attack"><span class="ico">${ICONS.sword}</span>${esc(verb)}<span class="cost">${formatNumber(troops)} troops (${Math.round(ratio * 100)}%)</span></button>
+      <div class="note">Change how many troops march with the slider at the bottom.</div>`;
   }
   menu.innerHTML = html;
   menu.hidden = false;
@@ -210,16 +258,14 @@ function openMenu(tile: number, sx: number, sy: number): void {
       closeMenu();
     };
   });
-  menu.querySelectorAll<HTMLButtonElement>('.ratios button').forEach((b) => {
-    b.onclick = () => { setRatio(Number(b.dataset.ratio)); openMenu(tile, sx, sy); };
-  });
 }
 
 function setRatio(r: number): void {
-  ratio = r;
-  document.querySelectorAll<HTMLButtonElement>('#controls button[data-ratio]').forEach((b) => b.classList.toggle('on', Number(b.dataset.ratio) === r));
+  ratio = Math.min(1, Math.max(0.01, r));
+  showRatio();
 }
-document.querySelectorAll<HTMLButtonElement>('#controls button[data-ratio]').forEach((b) => { b.onclick = () => setRatio(Number(b.dataset.ratio)); });
+$<HTMLInputElement>('ratio').addEventListener('input', (e) => setRatio(Number((e.target as HTMLInputElement).value) / 100));
+$('style').onclick = () => applyPalette(PALETTES[(PALETTES.indexOf(pal) + 1) % PALETTES.length]);
 $('pause').onclick = () => conn?.send({ type: 'pause', paused: !state.paused });
 
 // ------------------------------------------------------------------ input
@@ -270,12 +316,11 @@ canvas.addEventListener('wheel', (e) => {
 window.addEventListener('resize', () => renderer?.resize());
 window.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') closeMenu();
-  if (e.key === '1') setRatio(0.25);
-  if (e.key === '2') setRatio(0.5);
-  if (e.key === '3') setRatio(0.75);
+  if ((e.target as HTMLElement).tagName === 'INPUT') return;
+  if (/^[0-9]$/.test(e.key)) setRatio(e.key === '0' ? 1 : Number(e.key) / 10);
   if (e.key === ' ' && state.phase === 'playing') { e.preventDefault(); conn?.send({ type: 'pause', paused: !state.paused }); }
-  if ((e.key === 'c' || e.key === 'C') && state.me && state.me.capital >= 0) renderer.centerOn(state.me.capital);
-  if (e.key === 'f' || e.key === 'F') renderer.fit();
+  if ((e.key === 'c' || e.key === 'C') && state.me && state.me.capital >= 0) renderer?.centerOn(state.me.capital);
+  if (e.key === 'f' || e.key === 'F') renderer?.fit();
 });
 document.addEventListener('pointerdown', (e) => {
   const menu = $('menu');
@@ -296,7 +341,7 @@ function updateTip(t: number, x: number, y: number): void {
 }
 
 function frame(): void {
-  renderer.draw();
+  renderer?.draw();
   requestAnimationFrame(frame);
 }
 

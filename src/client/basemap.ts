@@ -1,11 +1,9 @@
 import { GameMap, SEA } from '../game/map';
+import type { Palette } from './palette';
 
 /** Pixels per tile in the painted base layers. */
 export const BASE_SCALE = 4;
 
-const PAPER: [number, number, number] = [236, 222, 189];
-const SEA_RGB: [number, number, number] = [160, 186, 183];
-const INK: [number, number, number] = [74, 55, 36];
 
 function boxBlur(src: Float32Array, w: number, h: number, r: number): Float32Array {
   const tmp = new Float32Array(src.length);
@@ -39,10 +37,11 @@ function makeCanvas(w: number, h: number): [HTMLCanvasElement, CanvasRenderingCo
 }
 
 /**
- * Paints the static map once: an aged paper layer, and a sea layer (sea wash, ink coastline,
- * ripple lines, sea crossings) that is drawn above the territory colours.
+ * Paints the static map once in the chosen style: a land layer, and a sea layer (sea colour,
+ * coastline, ripple lines, sea crossings) that is drawn above the territory colours.
  */
-export function buildBaseLayers(map: GameMap): { paper: HTMLCanvasElement; sea: HTMLCanvasElement } {
+export function buildBaseLayers(map: GameMap, pal: Palette): { paper: HTMLCanvasElement; sea: HTMLCanvasElement } {
+  const PAPER = pal.land, SEA_RGB = pal.sea, INK = pal.coast;
   const S = BASE_SCALE;
   const W = map.width * S, H = map.height * S;
 
@@ -78,44 +77,41 @@ export function buildBaseLayers(map: GameMap): { paper: HTMLCanvasElement; sea: 
   const blotData = bc.createImageData(48, 38);
   for (let i = 0; i < 48 * 38; i++) {
     const n = Math.random();
-    blotData.data[i * 4] = 150 + n * 60;
-    blotData.data[i * 4 + 1] = 120 + n * 50;
-    blotData.data[i * 4 + 2] = 80 + n * 40;
-    blotData.data[i * 4 + 3] = 255;
+    blotData.data[i * 4] = pal.landTone[0];
+    blotData.data[i * 4 + 1] = pal.landTone[1];
+    blotData.data[i * 4 + 2] = pal.landTone[2];
+    blotData.data[i * 4 + 3] = n * 255 * pal.blotch;
   }
   bc.putImageData(blotData, 0, 0);
-  pc.globalAlpha = 0.16;
-  pc.globalCompositeOperation = 'multiply';
   pc.imageSmoothingEnabled = true;
   pc.drawImage(blot, 0, 0, W, H);
   const [grain, gc] = makeCanvas(256, 256);
   const grainData = gc.createImageData(256, 256);
   for (let i = 0; i < 256 * 256; i++) {
-    const n = 200 + Math.random() * 55;
+    const n = Math.random() < 0.5 ? 0 : 255;
     grainData.data[i * 4] = n;
-    grainData.data[i * 4 + 1] = n * 0.97;
-    grainData.data[i * 4 + 2] = n * 0.9;
-    grainData.data[i * 4 + 3] = 255;
+    grainData.data[i * 4 + 1] = n;
+    grainData.data[i * 4 + 2] = n;
+    grainData.data[i * 4 + 3] = Math.random() * 255 * pal.grain;
   }
   gc.putImageData(grainData, 0, 0);
-  pc.globalAlpha = 0.35;
   pc.fillStyle = pc.createPattern(grain, 'repeat')!;
   pc.fillRect(0, 0, W, H);
-  pc.globalAlpha = 1;
-  const vignette = pc.createRadialGradient(W / 2, H / 2, Math.min(W, H) * 0.35, W / 2, H / 2, Math.max(W, H) * 0.75);
-  vignette.addColorStop(0, 'rgba(255,255,255,0)');
-  vignette.addColorStop(1, 'rgba(120,85,45,0.45)');
-  pc.fillStyle = vignette;
-  pc.fillRect(0, 0, W, H);
-  pc.globalCompositeOperation = 'source-over';
+  if (pal.vignette) {
+    const vignette = pc.createRadialGradient(W / 2, H / 2, Math.min(W, H) * 0.35, W / 2, H / 2, Math.max(W, H) * 0.75);
+    vignette.addColorStop(0, 'rgba(255,255,255,0)');
+    vignette.addColorStop(1, pal.vignette);
+    pc.fillStyle = vignette;
+    pc.fillRect(0, 0, W, H);
+  }
 
   // Region names, in the style of an old map.
-  pc.fillStyle = 'rgba(92, 66, 40, 0.38)';
+  pc.fillStyle = pal.regionLabel;
   pc.textAlign = 'center';
   pc.textBaseline = 'middle';
   for (const p of map.places) {
     if (p.kind !== 'land') continue;
-    pc.font = `italic ${S * 6.5}px "IM Fell English", Georgia, serif`;
+    pc.font = `600 ${S * 6}px ${pal.mapFont}`;
     const text = p.name.toUpperCase().split('').join(String.fromCharCode(8202));
     pc.fillText(text, (p.x + 0.5) * S, (p.y + 0.5) * S);
   }
@@ -127,14 +123,14 @@ export function buildBaseLayers(map: GameMap): { paper: HTMLCanvasElement; sea: 
   for (let i = 0; i < W * H; i++) {
     const c = coverage[i];
     let r = SEA_RGB[0], g = SEA_RGB[1], b = SEA_RGB[2];
-    let a = (1 - c) * 0.82;
-    // Darker water close to the shore.
+    let a = 1 - c;
+    // Water changes colour close to the shore.
     const shore = Math.min(1, near[i] * 2.2);
-    r -= shore * 22; g -= shore * 18; b -= shore * 12;
+    r += shore * pal.shore[0]; g += shore * pal.shore[1]; b += shore * pal.shore[2];
     // Ripple lines.
     const ripple1 = 1 - Math.min(1, Math.abs(near[i] - 0.16) / 0.03);
     const ripple2 = 1 - Math.min(1, Math.abs(far[i] - 0.1) / 0.018);
-    const rip = (c < 0.5 ? Math.max(ripple1 * 0.35, ripple2 * 0.22) : 0);
+    const rip = (c < 0.5 ? Math.max(ripple1, ripple2 * 0.65) * pal.ripple : 0);
     // Ink coastline.
     const ink = Math.max(0, 1 - Math.abs(v[i] - 0.5) / 0.1);
     const inkA = Math.max(ink * 0.95, rip);
@@ -145,20 +141,9 @@ export function buildBaseLayers(map: GameMap): { paper: HTMLCanvasElement; sea: 
     d[i * 4] = r; d[i * 4 + 1] = g; d[i * 4 + 2] = b; d[i * 4 + 3] = a * 255;
   }
   sc.putImageData(img, 0, 0);
-  sc.globalCompositeOperation = 'multiply';
-  sc.globalAlpha = 0.25;
-  sc.fillStyle = sc.createPattern(grain, 'repeat')!;
-  sc.fillRect(0, 0, W, H);
-  sc.globalCompositeOperation = 'destination-in';
-  sc.globalAlpha = 1;
-  // Keep the grain only where the sea layer had paint.
-  const [maskC, mc] = makeCanvas(W, H);
-  mc.putImageData(img, 0, 0);
-  sc.drawImage(maskC, 0, 0);
-  sc.globalCompositeOperation = 'source-over';
 
   // Sea crossings as dotted routes.
-  sc.strokeStyle = 'rgba(74,55,36,0.75)';
+  sc.strokeStyle = `rgba(${INK.join(',')},0.8)`;
   sc.lineWidth = S * 0.45;
   sc.setLineDash([S * 0.8, S * 0.9]);
   for (const [a, b] of map.crossings) {
