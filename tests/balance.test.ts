@@ -2,7 +2,7 @@
 // Skipped in the normal test run (it takes minutes). Run it with:
 //   BALANCE=1 BALANCE_MAP=world BALANCE_SEEDS=6 npx vitest run tests/balance.test.ts
 import { describe, it, expect } from 'vitest';
-import { writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { Game } from '../src/game/game';
 import { GameMap } from '../src/game/map';
 import { loadMap } from '../src/map';
@@ -14,7 +14,9 @@ const LIMIT_MIN = Number(process.env.BALANCE_MINUTES ?? 90);
 
 describe.runIf(process.env.BALANCE)(`balance on ${MAP}`, () => {
   it(`${SEEDS} AI-only matches`, async () => {
-    const map = new GameMap(await loadMap(MAP));
+    // BALANCE_JSON=/path/to/map.json tests a map file other than the built one (to compare versions).
+    const json = process.env.BALANCE_JSON;
+    const map = new GameMap(json ? JSON.parse(readFileSync(json, 'utf8')) : await loadMap(MAP));
     const wins = new Map<string, number>();
     const lines: string[] = [];
     for (let seed = 1; seed <= SEEDS; seed++) {
