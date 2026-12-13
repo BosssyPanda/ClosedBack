@@ -189,7 +189,8 @@ export class Renderer {
     const s = this.s, m = s.map, w = m.width, pal = this.pal, full = !this.glmap;
     const pix = this.terrPix, edge = this.edgePix, fog = this.fogPix;
     const glowYou = rgba(pal.glowYou[0], pal.glowYou[1], pal.glowYou[2], 1);
-    const mistPx = rgba(pal.mist[0], pal.mist[1], pal.mist[2], 0.9);
+    // Minimap: land never seen keeps its painted colour under a light veil, as on the main map.
+    const mistPx = rgba(pal.mist[0], pal.mist[1], pal.mist[2], Math.min(0.9, pal.mistAlpha + 0.12));
     const mixTo = pal.staleMix;
     const cell = 36;
     const cellsX = Math.ceil(m.width / cell);

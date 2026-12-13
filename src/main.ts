@@ -392,7 +392,7 @@ function renderBuilds(): void {
     const sig = `${cost}|${me.counts[b]}|${one}|${dear}|${placing === b}`;
     if (btn.dataset.sig === sig) continue;
     btn.dataset.sig = sig;
-    btn.querySelector('.pr')!.textContent = one ? 'Built' : `${formatNumber(cost)} gold`;
+    btn.querySelector('.pr')!.textContent = one ? 'Built' : formatNumber(cost);
     btn.querySelector('.ct')!.textContent = me.counts[b] ? String(me.counts[b]) : '';
     btn.classList.toggle('dear', dear);
     btn.classList.toggle('on', placing === b);
@@ -904,8 +904,9 @@ function updateHover(t: number): void {
       : unit === 'scouts' ? `Click: send scouts (${SCOUT_GOLD} gold)`
       : `Click: ${!seen ? 'march in' : o === 0 ? 'settle' : 'attack'} with ${troops} ${unitName(marchUnitFor(me)).toLowerCase()}`;
   }
-  const color = p ? p.color : seen ? 'rgba(230,224,210,0.5)' : 'rgba(230,224,210,0.15)';
-  const html = `<span class="sw" style="background:${color}"></span><span class="who">${esc(who)}${kind ? `<small>${esc(kind)}</small>` : ''}</span><span class="nums">${nums}</span>`
+  // The holder's crest; plain for empty land, a question mark for land never seen.
+  const color = p ? p.color : seen ? 'rgba(230,224,210,0.45)' : 'rgba(230,224,210,0.22)';
+  const html = `<span class="sw" style="background:${color}">${seen ? '' : '?'}</span><span class="who">${esc(who)}${kind ? `<small>${esc(kind)}</small>` : ''}</span><span class="nums">${nums}</span>`
     + `<span class="where">${esc(`${groundName(t)}near ${map.nearestTown(t)} · ${age}`)}${hint ? ` · <b>${esc(hint)}</b>` : ''}</span>`;
   if (bar.dataset.html !== html) { bar.dataset.html = html; bar.innerHTML = html; }
   bar.classList.toggle('build', !!placing);

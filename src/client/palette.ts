@@ -103,15 +103,16 @@ export const STYLE: Palette = {
   // Soft atlas tones, kept away from blue so your own realm stays easy to find.
   tribes: ['#a99cc9', '#b8b06f', '#cc968c', '#d1b07a', '#93b59b', '#b78bb2', '#c99a68', '#93aaa3', '#a8a46a', '#c28c78', '#9f8fb4', '#c6b58e'],
   ui: {
-    '--bar-top': '#28323e', '--bar-bottom': '#1a222b',
-    '--panel': 'rgba(24,31,40,0.94)', '--panel-2': 'rgba(36,45,56,0.96)',
-    '--text': '#ece6d8', '--sub': '#a3a9b0', '--line': 'rgba(236,230,216,0.13)',
-    '--gold': '#d6b25e', '--gold-line': 'rgba(214,178,94,0.42)',
-    '--accent': '#d6b25e', '--btn': '#2b3542', '--btn-hover': '#37424f', '--btn-text': '#ece6d8',
-    '--banner': 'rgba(24,31,40,0.95)', '--banner-text': '#ece6d8', '--card': '#1c242d',
+    // Look C, "clean atlas, polished" (Cindy, 13 Dec): warm dark glass with a gold hairline.
+    '--bar-top': '#2e2820', '--bar-bottom': '#1d1914',
+    '--panel': 'rgba(28,25,20,0.9)', '--panel-2': 'rgba(40,35,28,0.95)',
+    '--text': '#efe6d2', '--sub': '#ab9f87', '--line': 'rgba(239,230,210,0.12)',
+    '--gold': '#e0b860', '--gold-line': 'rgba(196,160,96,0.62)',
+    '--accent': '#e0b860', '--btn': '#2f2a22', '--btn-hover': '#3d362b', '--btn-text': '#efe6d2',
+    '--banner': 'rgba(28,25,20,0.94)', '--banner-text': '#efe6d2', '--card': '#221e18',
     '--bg': '#2a3846', '--overlay': 'rgba(10,14,20,0.5)',
     '--c-troops': '#e0806f', '--c-gold': '#e4bd58', '--c-land': '#9cbc84', '--c-clock': '#93b6d2',
     '--danger': '#b4473d',
-    '--radius': '4px', '--title-font': CINZEL, '--body-font': ALEGREYA,
+    '--radius': '8px', '--title-font': CINZEL, '--body-font': ALEGREYA,
   },
 };
