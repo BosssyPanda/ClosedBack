@@ -1,29 +1,46 @@
-/** The game's look: map, players' colours and panels. "Storybook", chosen by Cindy on 13 Dec 2026. */
+/**
+ * The game's look: a calm historical atlas, chosen by Cindy on 13 Dec 2026.
+ * Map in the spirit of Imperator: Rome and Europa Universalis (soft country colours on a dark
+ * slate sea, big curved names), hill shading under the colours (Total War), glowing borders
+ * (Humankind), and slim dark panels with mist over unseen land (Northgard).
+ * All colours here are our own; nothing is taken from those games.
+ */
 export type Rgb3 = [number, number, number];
 
 export interface Palette {
-  // Map
-  land: Rgb3;
-  landTone: Rgb3; // soft blotches mixed into the land
-  blotch: number; // 0..1 strength of the blotches
-  grain: number; // 0..1 strength of fine noise
+  // Land nobody holds
+  land: Rgb3; // plains
+  landLow: Rgb3; // river valleys and coastal plains
+  landHigh: Rgb3; // highlands
+  grain: number; // 0..1 strength of fine paper noise
+  relief: number; // 0..1 strength of the hill shading
+  // Sea
   sea: Rgb3;
-  shore: Rgb3; // added to the sea close to the coast
-  coast: Rgb3; // coastline and ripple lines
-  ripple: number;
-  vignette: string; // '' for none
-  regionLabel: string;
+  seaDeep: Rgb3;
+  seaShore: Rgb3;
+  coast: Rgb3;
+  ripple: Rgb3;
+  rippleAlpha: number;
+  crossing: string;
+  // Map writing
   mapFont: string;
-  unexplored: [number, number, number, number];
-  blend: GlobalCompositeOperation;
-  live: number; liveBorder: number;
-  stale: number; staleBorder: number; staleOld: number; // alpha lost once news is 2 min old
+  regionLabel: string;
+  seaLabel: string;
+  labelInk: Rgb3;
+  labelHalo: Rgb3;
+  // Territory
+  live: number; // fill alpha of land we see live
+  liveTribe: number;
+  stale: number; // fill alpha of old news, before it ages
+  staleOld: number; // alpha lost once news is 2 min old
   staleMix: Rgb3; // what old news fades toward
-  staleLift: number; // how far old news is pushed toward staleMix at once (more = paler)
-  border: 'darken' | 'lighten';
-  labelFill: string; labelStroke: string;
-  ink: string; // sight rings, icon outlines, rider tokens
-  token: string; // rider token background
+  staleLift: number;
+  borderDarken: number; // border tiles = colour times this
+  glowYou: Rgb3; // the gold edge round your own realm
+  mist: Rgb3;
+  // Markers
+  ink: string;
+  token: string;
   // Players
   human: string;
   countries: Record<string, string>;
@@ -32,36 +49,52 @@ export interface Palette {
   ui: Record<string, string>;
 }
 
-const FREDOKA = '"Fredoka", "Trebuchet MS", system-ui, sans-serif';
+const CINZEL = '"Cinzel", "Trajan Pro", Georgia, serif';
+const ALEGREYA = '"Alegreya Sans", "Gill Sans", "Segoe UI", sans-serif';
 
 export const STYLE: Palette = {
-  land: [178, 218, 128],
-  landTone: [140, 196, 96],
-  blotch: 0.6,
-  grain: 0.08,
-  sea: [64, 186, 222],
-  shore: [56, 40, 14],
-  coast: [28, 96, 74],
-  ripple: 0.35,
-  vignette: '',
-  regionLabel: 'rgba(30,86,46,0.45)',
-  mapFont: FREDOKA,
-  unexplored: [255, 255, 255, 0.36],
-  blend: 'source-over',
-  live: 0.78, liveBorder: 1, stale: 0.74, staleBorder: 0.9, staleOld: 0.2,
-  staleMix: [255, 255, 255],
-  staleLift: 0.42,
-  border: 'darken',
-  labelFill: 'rgba(25,40,60,0.95)', labelStroke: 'rgba(255,255,255,0.92)',
-  ink: '#1d3557', token: '#ffffff',
-  human: '#2f7cf6',
-  countries: { Rome: '#f0433a', Macedon: '#ff9a1a', Britannia: '#9b4cf0' },
-  tribes: ['#ff6fb5', '#13b8a0', '#f2c218', '#7a6cff', '#ff8c42', '#2bc4e8', '#e84a5f', '#c97b4a', '#f78fb3', '#5d6bd6'],
+  land: [201, 195, 181],
+  landLow: [190, 189, 160],
+  landHigh: [214, 210, 201],
+  grain: 0.07,
+  relief: 1,
+  sea: [54, 70, 87],
+  seaDeep: [42, 56, 71],
+  seaShore: [72, 92, 110],
+  coast: [24, 31, 40],
+  ripple: [104, 122, 140],
+  rippleAlpha: 0.32,
+  crossing: 'rgba(222,198,138,0.8)',
+  mapFont: CINZEL,
+  regionLabel: 'rgba(60,52,40,0.26)',
+  seaLabel: 'rgba(206,178,112,0.62)',
+  labelInk: [30, 25, 20],
+  labelHalo: [236, 230, 214],
+  live: 0.66,
+  liveTribe: 0.52,
+  stale: 0.5,
+  staleOld: 0.16,
+  staleMix: [214, 208, 194],
+  staleLift: 0.12,
+  borderDarken: 0.58,
+  glowYou: [255, 206, 92],
+  mist: [228, 231, 234],
+  ink: '#1e1914',
+  token: '#efe6cf',
+  human: '#3f6fd1',
+  countries: { Rome: '#b4473d', Macedon: '#c9a237', Britannia: '#4f9a82' },
+  // Soft atlas tones, kept away from blue so your own realm stays easy to find.
+  tribes: ['#a99cc9', '#b8b06f', '#cc968c', '#d1b07a', '#93b59b', '#b78bb2', '#c99a68', '#93aaa3', '#a8a46a', '#c28c78', '#9f8fb4', '#c6b58e'],
   ui: {
-    '--panel': 'rgba(255,255,255,0.96)', '--text': '#22314a', '--sub': '#5a6a84', '--line': 'rgba(34,49,74,0.16)',
-    '--accent': '#ff5a5f', '--btn': '#eef3fb', '--btn-hover': '#dde8f8', '--btn-on': '#2f7cf6', '--btn-on-text': '#ffffff',
-    '--banner': '#2f7cf6', '--banner-text': '#ffffff', '--card': '#ffffff', '--bg': '#8fd3e8', '--overlay': 'rgba(20,60,90,0.3)',
-    '--c-troops': '#ff5a5f', '--c-gold': '#ffb000', '--c-land': '#16b06a', '--c-clock': '#2f7cf6',
-    '--radius': '16px', '--title-font': FREDOKA, '--body-font': FREDOKA,
+    '--bar-top': '#28323e', '--bar-bottom': '#1a222b',
+    '--panel': 'rgba(24,31,40,0.94)', '--panel-2': 'rgba(36,45,56,0.96)',
+    '--text': '#ece6d8', '--sub': '#a3a9b0', '--line': 'rgba(236,230,216,0.13)',
+    '--gold': '#d6b25e', '--gold-line': 'rgba(214,178,94,0.42)',
+    '--accent': '#d6b25e', '--btn': '#2b3542', '--btn-hover': '#37424f', '--btn-text': '#ece6d8',
+    '--banner': 'rgba(24,31,40,0.95)', '--banner-text': '#ece6d8', '--card': '#1c242d',
+    '--bg': '#2a3846', '--overlay': 'rgba(10,14,20,0.5)',
+    '--c-troops': '#e0806f', '--c-gold': '#e4bd58', '--c-land': '#9cbc84', '--c-clock': '#93b6d2',
+    '--danger': '#b4473d',
+    '--radius': '4px', '--title-font': CINZEL, '--body-font': ALEGREYA,
   },
 };

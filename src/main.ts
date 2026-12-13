@@ -6,6 +6,8 @@ import { Renderer } from './client/renderer';
 import { ClientState, formatAge, formatNumber } from './client/state';
 import { ICONS } from './client/icons';
 import { STYLE as pal } from './client/palette';
+import type { Relief } from './client/basemap';
+import reliefUrl from './map/relief.png';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -27,23 +29,44 @@ function applyStyle(): void {
   const m = pal.staleMix;
   root.setProperty('--sw-live', pal.human);
   // Same sum the map uses for one-minute-old news, laid over plain land.
-  const mix = Math.min(0.85, pal.staleLift + 0.125), a = pal.stale - pal.staleOld * 0.5;
+  const mix = Math.min(0.85, pal.staleLift + 0.14), a = pal.stale - pal.staleOld * 0.5;
   const sw = [r, g, b].map((c, i) => Math.round((c * (1 - mix) + m[i] * mix) * a + pal.land[i] * (1 - a)));
   root.setProperty('--sw-stale', `rgb(${sw.join(',')})`);
-  const u = pal.unexplored;
-  root.setProperty('--sw-unknown', `rgb(${Math.round(pal.land[0] * (1 - u[3]) + u[0] * u[3])},${Math.round(pal.land[1] * (1 - u[3]) + u[1] * u[3])},${Math.round(pal.land[2] * (1 - u[3]) + u[2] * u[3])})`);
+  root.setProperty('--sw-unknown', `rgb(${pal.mist.join(',')})`);
+}
+
+/** Loads the height image used for hill shading; the map still works without it. */
+async function loadRelief(): Promise<Relief | null> {
+  try {
+    const img = new Image();
+    img.src = reliefUrl;
+    await img.decode();
+    const c = document.createElement('canvas');
+    c.width = img.naturalWidth;
+    c.height = img.naturalHeight;
+    const ctx = c.getContext('2d', { willReadFrequently: true })!;
+    ctx.drawImage(img, 0, 0);
+    const rgba = ctx.getImageData(0, 0, c.width, c.height).data;
+    const data = new Uint8Array(c.width * c.height);
+    for (let i = 0; i < data.length; i++) data[i] = rgba[i * 4];
+    return { w: c.width, h: c.height, data };
+  } catch {
+    return null;
+  }
 }
 
 async function boot(): Promise<void> {
   applyStyle();
-  // Let the font load so the map labels use it (give up after 2 s).
-  try {
-    await Promise.race([
-      document.fonts.load('600 20px "Fredoka"'),
+  // Let the fonts load so the map names use them (give up after 2 s).
+  const [relief] = await Promise.all([
+    loadRelief(),
+    Promise.race([
+      Promise.all([document.fonts.load('700 20px "Cinzel"'), document.fonts.load('500 16px "Alegreya Sans"')]).catch(() => null),
       new Promise((r) => setTimeout(r, 2000)),
-    ]);
-  } catch { /* fall back to system fonts */ }
-  renderer = new Renderer($('map') as HTMLCanvasElement, state, pal);
+    ]),
+  ]);
+  renderer = new Renderer($('map') as HTMLCanvasElement, state, pal, relief);
+  sizeMinimap();
   requestAnimationFrame(frame);
   const go = $<HTMLButtonElement>('go');
   go.disabled = false;
@@ -58,7 +81,7 @@ async function start(): Promise<void> {
   // #fast in the address runs the clock faster, for testing.
   conn.send({ type: 'start', seed: Math.floor(Math.random() * 1e9), speed: location.hash === '#fast' ? 5 : 1 });
   $('start').hidden = true;
-  for (const id of ['hud', 'controls', 'feed', 'legend']) $(id).hidden = false;
+  for (const id of ['topbar', 'cards', 'bottom', 'minibox', 'legend']) $(id).hidden = false;
   showBanner('Click open land to found your capital. Stay clear of Rome, Macedon and Britannia.', 0, true);
 }
 
@@ -96,6 +119,7 @@ function updateHud(): void {
     .map((a) => `<li>Marching into <b>${esc(a.target ? state.name(a.target) : 'empty land')}</b>: ${formatNumber(a.troops)} troops, ${a.taken} tiles taken</li>`)
     .join('');
   $('pauselbl').textContent = state.paused ? 'Resume' : 'Pause';
+  $('pause').querySelector('.ico')!.innerHTML = ICONS[state.paused ? 'play' : 'pause'];
   showRatio();
 }
 
@@ -106,17 +130,78 @@ function showRatio(): void {
   if (Number(input.value) !== Math.round(ratio * 100)) input.value = String(Math.round(ratio * 100));
 }
 
-const KIND_LABEL: Record<Report['kind'], string> = {
-  rider: 'Rider', tower: 'Watchtower', self: 'Our march', alarm: 'Alarm', info: 'Scribe',
+const KIND_TITLE: Record<Report['kind'], string> = {
+  rider: 'A rider arrives', tower: 'Watchtower', self: 'Our march', alarm: 'Alarm', info: 'Scribe',
 };
 const KIND_ICON: Record<Report['kind'], string> = {
   rider: 'rider', tower: 'tower', self: 'sword', alarm: 'alarm', info: 'star',
 };
+const CARD_MS = 12000;
+const MAX_CARDS = 4;
 
+/** One piece of news: shown as a card that slides in and out, and kept in the news log. */
+interface Entry { kind: Report['kind']; text: string; meta: string; tile: number; li: HTMLLIElement; card: HTMLElement | null; timer: number }
 /** Rider reports about the same enemy that arrive close together are shown as one entry. */
-interface Group { li: HTMLLIElement; attacker: number; tick: number; tiles: number; places: string[]; riders: number; minAge: number; maxAge: number }
+interface Group { entry: Entry; attacker: number; tick: number; tiles: number; places: string[]; riders: number; minAge: number; maxAge: number }
 let lastGroup: Group | null = null;
 let lastAlarm = { text: '', tick: -1e9 };
+
+function clock(tick: number): string {
+  const sec = Math.floor(tick / 10);
+  return `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`;
+}
+
+function jumpTo(tile: number): void {
+  if (tile < 0 || !renderer) return;
+  renderer.centerOn(tile);
+  renderer.flash = { tile, until: performance.now() + 1500 };
+}
+
+function fillCard(e: Entry): void {
+  if (!e.card) return;
+  e.card.innerHTML = `<span class="tile"><span class="ico">${ICONS[KIND_ICON[e.kind]]}</span></span><div><div class="title">${KIND_TITLE[e.kind]}</div><div class="txt"></div><div class="meta"></div></div>`;
+  e.card.querySelector('.txt')!.textContent = e.text;
+  e.card.querySelector('.meta')!.textContent = e.meta;
+}
+
+function fillLog(e: Entry): void {
+  e.li.innerHTML = `<span class="ico">${ICONS[KIND_ICON[e.kind]]}</span><div><div class="txt"></div><div class="meta"></div></div>`;
+  e.li.querySelector('.txt')!.textContent = e.text;
+  e.li.querySelector('.meta')!.textContent = e.meta;
+}
+
+function dropCard(e: Entry): void {
+  const card = e.card;
+  if (!card) return;
+  e.card = null;
+  clearTimeout(e.timer);
+  card.classList.add('leaving');
+  setTimeout(() => card.remove(), 450);
+}
+
+/** Shows (or refreshes) the entry's card at the top of the stack. */
+function showCard(e: Entry, refresh: boolean): void {
+  const box = $('cards');
+  if (e.card && refresh) {
+    fillCard(e);
+    e.card.classList.remove('bump');
+    void e.card.offsetWidth;
+    e.card.classList.add('bump');
+  } else {
+    e.card = document.createElement('div');
+    e.card.className = `news ${e.kind}`;
+    e.card.onclick = () => jumpTo(e.tile);
+    fillCard(e);
+    box.prepend(e.card);
+    const live = [...box.children].filter((c) => !c.classList.contains('leaving'));
+    for (const old of live.slice(MAX_CARDS)) {
+      old.classList.add('leaving');
+      setTimeout(() => old.remove(), 450);
+    }
+  }
+  clearTimeout(e.timer);
+  e.timer = window.setTimeout(() => dropCard(e), CARD_MS);
+}
 
 function addReports(list: Report[]): void {
   const ol = $('reports');
@@ -126,7 +211,7 @@ function addReports(list: Report[]): void {
       lastAlarm = { text: r.text, tick: r.tick };
     }
     if (r.kind === 'rider' && r.attacker !== undefined && lastGroup && lastGroup.attacker === r.attacker
-      && r.tick - lastGroup.tick < 60 && ol.firstChild === lastGroup.li) {
+      && r.tick - lastGroup.tick < 60 && ol.firstChild === lastGroup.entry.li) {
       const g = lastGroup;
       g.tick = r.tick;
       g.tiles += r.tiles ?? 0;
@@ -136,30 +221,52 @@ function addReports(list: Report[]): void {
       g.maxAge = Math.max(g.maxAge, r.ageSec);
       const who = state.name(g.attacker);
       const places = g.places.length > 3 ? `${g.places.slice(0, 3).join(', ')} and elsewhere` : g.places.join(', ').replace(/, ([^,]*)$/, ' and $1');
-      g.li.querySelector('.txt')!.textContent = `${who} took ${g.tiles} tiles of our land near ${places}.`;
-      const sec = Math.floor(r.tick / 10);
-      g.li.querySelector('.meta')!.textContent =
-        `${g.riders} riders · news ${Math.round(g.minAge) === Math.round(g.maxAge) ? Math.round(g.minAge) : `${Math.round(g.minAge)}–${Math.round(g.maxAge)}`} s old · arrived ${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`;
-      g.li.classList.remove('new');
-      void g.li.offsetWidth;
-      g.li.classList.add('new');
+      const ages = Math.round(g.minAge) === Math.round(g.maxAge) ? `${Math.round(g.minAge)}` : `${Math.round(g.minAge)}–${Math.round(g.maxAge)}`;
+      g.entry.text = `${who} took ${g.tiles} tiles of our land near ${places}.`;
+      g.entry.meta = `${g.riders} riders · news ${ages} s old · arrived ${clock(r.tick)}`;
+      fillLog(g.entry);
+      showCard(g.entry, true);
       continue;
     }
-    const li = document.createElement('li');
-    li.className = `new ${r.kind}`;
-    const sec = Math.floor(r.tick / 10);
-    const when = `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`;
     const age = r.ageSec > 0 ? `news ${formatAge(Math.round(r.ageSec))} old` : 'live';
-    li.innerHTML = `<span class="ico">${ICONS[KIND_ICON[r.kind]]}</span><div><div class="txt"></div><div class="meta">${KIND_LABEL[r.kind]} · ${age} · arrived ${when}</div></div>`;
-    li.querySelector('.txt')!.textContent = r.text;
-    if (r.tile >= 0) li.onclick = () => { renderer?.centerOn(r.tile); if (renderer) renderer.flash = { tile: r.tile, until: performance.now() + 1500 }; };
+    const li = document.createElement('li');
+    li.className = r.kind;
+    const entry: Entry = { kind: r.kind, text: r.text, meta: `${age} · arrived ${clock(r.tick)}`, tile: r.tile, li, card: null, timer: 0 };
+    fillLog(entry);
+    li.onclick = () => jumpTo(r.tile);
     ol.prepend(li);
+    showCard(entry, false);
     lastGroup = r.kind === 'rider' && r.attacker !== undefined
-      ? { li, attacker: r.attacker, tick: r.tick, tiles: r.tiles ?? 0, places: r.place ? [r.place] : [], riders: 1, minAge: r.ageSec, maxAge: r.ageSec }
+      ? { entry, attacker: r.attacker, tick: r.tick, tiles: r.tiles ?? 0, places: r.place ? [r.place] : [], riders: 1, minAge: r.ageSec, maxAge: r.ageSec }
       : null;
   }
   while (ol.children.length > 40) ol.lastChild!.remove();
 }
+
+$('newslog').onclick = () => {
+  const log = $('log');
+  log.hidden = !log.hidden;
+  $('newslog').classList.toggle('on', !log.hidden);
+};
+
+// ------------------------------------------------------------------ minimap
+
+const mini = $<HTMLCanvasElement>('minimap');
+function sizeMinimap(): void {
+  const dpr = window.devicePixelRatio || 1;
+  mini.width = Math.round(mini.clientWidth * dpr) || 240;
+  mini.height = Math.round(mini.clientHeight * dpr) || 191;
+}
+let miniDrag = false;
+function miniMove(e: PointerEvent): void {
+  if (!renderer) return;
+  const r = mini.getBoundingClientRect();
+  renderer.lookAt(((e.clientX - r.left) / r.width) * map.width, ((e.clientY - r.top) / r.height) * map.height);
+  closeMenu();
+}
+mini.addEventListener('pointerdown', (e) => { miniDrag = true; mini.setPointerCapture(e.pointerId); miniMove(e); });
+mini.addEventListener('pointermove', (e) => { if (miniDrag) miniMove(e); });
+mini.addEventListener('pointerup', () => { miniDrag = false; });
 
 function showBanner(text: string, ms: number, spawn = false): void {
   const b = $('banner');
@@ -290,7 +397,7 @@ canvas.addEventListener('wheel', (e) => {
   closeMenu();
   renderer?.zoomAt(e.clientX, e.clientY, Math.exp(-e.deltaY * 0.0015));
 }, { passive: false });
-window.addEventListener('resize', () => renderer?.resize());
+window.addEventListener('resize', () => { renderer?.resize(); sizeMinimap(); });
 window.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') closeMenu();
   if ((e.target as HTMLElement).tagName === 'INPUT') return;
@@ -319,6 +426,7 @@ function updateTip(t: number, x: number, y: number): void {
 
 function frame(): void {
   renderer?.draw();
+  if (renderer && !$('minibox').hidden) renderer.drawMinimap(mini);
   requestAnimationFrame(frame);
 }
 
