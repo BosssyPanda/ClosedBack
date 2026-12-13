@@ -47,8 +47,8 @@ what they know. Tribes look only at the land right next to them.
 | `src/client/` | Canvas renderer (territory, glowing borders, mist, curved names, minimap), base map with hill shading (`basemap.ts`), the atlas colours (`palette.ts`), screen state. |
 | `src/fonts/` | Cinzel and Alegreya Sans, bundled so the game needs no font service (SIL Open Font License, texts alongside). |
 | `src/main.ts`, `index.html`, `src/style.css` | Top bar, click menus, sliding news cards and news log, minimap, troop slider. |
-| `scripts/build-map.mjs` | Builds `src/map/europe.json` from Natural Earth (public domain) land and lakes. |
-| `scripts/build-relief.py` | Builds `src/map/relief.png`, the heights used for hill shading. |
+| `scripts/build-map.mjs`, `scripts/maps/` | Builds every map from Natural Earth land and lakes plus world height and land-cover pictures (see Maps below). |
+| `src/map/` | The built maps, their height pictures, and the map list. |
 | `tests/` | Rules tests (Vitest). |
 
 ## Tests
@@ -62,22 +62,56 @@ with the right age; that over a 10 minute match the screen never receives land i
 that live sight matches your capital and towers; that the AI decides from its own knowledge
 only; and that a 20 minute match keeps its books straight.
 
-## Rebuilding the map
+## Maps
+
+Five maps, all built from real geography, picked on the start screen:
+
+| Map | Size (tiles) | Countries |
+| --- | --- | --- |
+| The World (no Antarctica) | 1200 x 510, equal-area | Rome, Macedon, England, China, Mongols, Egypt, Persia, India, Japan, Mali, Maya, Inca |
+| Mediterranean | 540 x 293 | Rome, Macedon, Carthage, Egypt |
+| Middle East | 420 x 347 | Macedon, Persia, Egypt, Babylon, Saba |
+| Southeast Asia | 560 x 515 | China, Khmer, Dai Viet, Srivijaya, Pagan |
+| Europe (test map) | 480 x 382 | Rome, Macedon, Britannia |
+
+Each map file (`src/map/<id>.json`) holds: land and sea tiles, sea crossings (automatic short
+ones plus hand-placed historic routes such as the Bering Strait, the Norse route to Greenland and
+Vinland, and the Sulu Sea), a ground type per tile (plains, forest, hills, mountains, desert, from
+real heights and NASA Blue Marble colours), town and region names in two eras (ancient names
+first, medieval names once a player reaches the medieval era: `GameMap.placeName(place, era)` and
+`nearestTown(tile, era)`), sea names, countries at their historical capitals, tribes at their
+historical homes, and smooth coastline outlines for drawing. Ice sheets are drawn but can't be owned.
+On the world map the Bering Strait route leaves the right edge and comes back on the left.
+
+Tribe names follow one rule: outside Europe, peoples that are gone keep their real names
+(Scythians, Olmecs); living native peoples are named after their land ("Plains Clans").
+
+Code: `src/map/index.ts` lists the maps (`MAPS`) and loads one (`loadMap(id)`, the big ones only
+when picked); `src/map/relief.ts` gives each map's height picture (browser only).
+The worker loads the map named in the `start` message (`src/map/session-maps.ts`).
+
+### Rebuilding the maps
+
+Settings for every map are in `scripts/maps/config.mjs`; names in `places.mjs`, `tribes.mjs` and
+`seas.mjs`. To rebuild (needs Node and Python 3 with Pillow):
 
 ```bash
 mkdir -p /tmp/ne && cd /tmp/ne
-curl -O https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson/ne_50m_land.geojson
-curl -O https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson/ne_50m_lakes.geojson
-cd - && npm run map -- /tmp/ne
+for f in ne_50m_land ne_50m_lakes; do
+  curl -O https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson/$f.geojson
+done
+mkdir -p /tmp/tg && cd /tmp/tg && npm pack three-globe && tar xzf three-globe-*.tgz && cd -
+python3 scripts/prep-rasters.py /tmp/tg/package/example/img /tmp/rasters
+node scripts/build-map.mjs /tmp/ne /tmp/rasters          # all maps, or add map ids
+MAP_DEBUG=1 node scripts/build-map.mjs /tmp/ne /tmp/rasters world   # also writes /tmp/ground-world.png
 ```
 
-## Rebuilding the hill shading
+Natural Earth is public domain. The height and Blue Marble pictures come from the MIT-licensed
+[three-globe](https://www.npmjs.com/package/three-globe) package (Blue Marble imagery is NASA,
+public domain).
 
-`src/map/relief.png` holds heights for the map, cut from the world height image in the
-MIT-licensed [three-globe](https://www.npmjs.com/package/three-globe) package. It needs Python 3
-with Pillow and NumPy.
+### Balance check
 
-```bash
-mkdir -p /tmp/tg && cd /tmp/tg && npm pack three-globe && tar xzf three-globe-*.tgz
-cd - && python3 scripts/build-relief.py /tmp/tg/package/example/img/earth-topology.png
-```
+`BALANCE=1 BALANCE_MAP=world BALANCE_SEEDS=6 BALANCE_OUT=/tmp/world.txt npx vitest run tests/balance.test.ts`
+plays AI-only matches on one map and reports who won each one. Add `BALANCE_JSON=path/to/map.json`
+to test a map file other than the built one (handy for comparing two versions of a map).

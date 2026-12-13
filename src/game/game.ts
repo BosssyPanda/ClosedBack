@@ -6,10 +6,10 @@ import {
 } from './config';
 import { TileHeap } from './heap';
 import { Building, Knowledge } from './knowledge';
-import { GameMap, tileAtLatLon } from './map';
+import { GameMap } from './map';
 import type { BuildingType, Intent, PlayerInfo, PlayerKind, Report, ReportKind } from './protocol';
 import { Rng } from './rng';
-import { COUNTRIES, HUMAN_COLOR, TRIBES, TRIBE_COLORS } from './setup';
+import { HUMAN_COLOR, TRIBE_COLORS } from './setup';
 import { thinkCountry, thinkTribe } from './ai';
 
 export interface Player {
@@ -102,9 +102,9 @@ export class Game {
     this.players.push(null as unknown as Player); // ids start at 1; 0 means nobody
 
     this.humanId = opts.human ? this.addPlayer('Your realm', HUMAN_COLOR, 'human') : -1;
-    for (const c of COUNTRIES) {
+    for (const c of map.countries) {
       const id = this.addPlayer(c.name, c.color, 'country');
-      this.players[id].home = tileAtLatLon(map, c.lat, c.lon);
+      this.players[id].home = c.tile;
     }
     for (const p of this.players) if (p && p.kind !== 'tribe') this.knowledge.set(p.id, new Knowledge(p.id, map));
 
@@ -169,11 +169,10 @@ export class Game {
   private startPlaying(): void {
     // Tribes settle their historical homes, if nobody is there yet.
     const taken: number[] = this.players.filter((p) => p && p.spawned).map((p) => p.capital);
-    const limit = this.opts.tribes ?? TRIBES.length;
+    const limit = this.opts.tribes ?? this.map.tribes.length;
     let colour = 0;
-    for (const [name, lat, lon] of TRIBES) {
+    for (const { name, tile: t } of this.map.tribes) {
       if (colour >= limit) break;
-      const t = tileAtLatLon(this.map, lat, lon, 4);
       if (t < 0 || this.owner[t] !== 0) continue;
       const near = taken.some((o) => this.map.dist(o, t) < (this.players[this.owner[o]]?.kind === 'tribe' ? 9 : 14));
       if (near) continue;

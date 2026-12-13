@@ -1,0 +1,47 @@
+// Sea and ocean names. [ancient, medieval, lat, lon, size in degrees of latitude, angle in radians, set]
+//   set 'w' = world map only, 'r' = regional maps only (each label sits where it fits that scale).
+// Ancient names are the Greek and Roman ones. Seas the ancient atlases never named use the plain name.
+
+export const SEAS = [
+  // ---- world
+  ['Oceanus Atlanticus', 'Atlantic Ocean', 30, -45, 1.5, 0, 'w'],
+  ['Oceanus Aethiopicus', 'Atlantic Ocean', -24, -16, 1.5, 0, 'w'],
+  ['Mare Internum', 'Mediterranean Sea', 34.4, 18.0, 0.55, 0, 'w'],
+  ['Pontus Euxinus', 'Black Sea', 43.3, 34.6, 0.4, 0, 'w'],
+  ['Mare Hyrcanium', 'Caspian Sea', 42.0, 50.8, 0.38, -1.35, 'w'],
+  ['Mare Erythraeum', 'Arabian Sea', 14.0, 63.5, 0.7, 0, 'w'],
+  ['Sinus Gangeticus', 'Bay of Bengal', 15.0, 88.0, 0.55, -1.2, 'w'],
+  ['Oceanus Indicus', 'Indian Ocean', -20, 78, 1.5, 0, 'w'],
+  ['Magnus Sinus', 'South China Sea', 14.0, 114.5, 0.55, -1.1, 'w'],
+  ['Oceanus Eous', 'Pacific Ocean', 15, 160, 1.5, 0, 'w'],
+  ['Oceanus Eous', 'Pacific Ocean', -15, -118, 1.5, 0, 'w'],
+  ['Oceanus Hyperboreus', 'Arctic Ocean', 74.3, 62, 0.8, 0, 'w'],
+  ['Sinus Arabicus', 'Red Sea', 20.5, 38.4, 0.32, -1.05, 'w'],
+  // ---- regional
+  ['Oceanus Atlanticus', 'Atlantic Ocean', 45.4, -6.2, 0.38, -0.38, 'r'],
+  ['Oceanus Atlanticus', 'Atlantic Ocean', 33.5, -9.0, 0.38, -1.0, 'r'],
+  ['Mare Germanicum', 'North Sea', 56.4, 3.2, 0.42, 0, 'r'],
+  ['Mare Suebicum', 'Baltic Sea', 55.25, 17.0, 0.26, 0, 'r'],
+  ['Mare Internum', 'Mediterranean Sea', 38.6, 5.2, 0.49, 0, 'r'],
+  ['Mare Tyrrhenum', 'Tyrrhenian Sea', 39.9, 12.2, 0.3, 0, 'r'],
+  ['Mare Ionium', 'Ionian Sea', 37.0, 18.6, 0.34, 0, 'r'],
+  ['Mare Aegaeum', 'Aegean Sea', 38.9, 25.1, 0.23, -1.1, 'r'],
+  ['Mare Hadriaticum', 'Adriatic Sea', 42.9, 15.6, 0.23, 0.62, 'r'],
+  ['Pontus Euxinus', 'Black Sea', 43.3, 34.6, 0.42, 0, 'r'],
+  ['Mare Libycum', 'Libyan Sea', 34.0, 22.5, 0.38, 0, 'r'],
+  ['Mare Aegyptium', 'Levantine Sea', 33.4, 30.5, 0.32, 0, 'r'],
+  ['Mare Hibernicum', 'Irish Sea', 53.9, -5.1, 0.17, 0, 'r'],
+  ['Mare Hyrcanium', 'Caspian Sea', 41.5, 50.8, 0.42, -1.35, 'r'],
+  ['Sinus Arabicus', 'Red Sea', 21.0, 38.2, 0.36, -1.05, 'r'],
+  ['Sinus Persicus', 'Persian Gulf', 27.3, 50.8, 0.3, -0.6, 'r'],
+  ['Mare Erythraeum', 'Arabian Sea', 16.5, 61.5, 0.5, 0, 'r'],
+  ['Sinus Adulicus', 'Gulf of Aden', 12.4, 48.5, 0.26, -0.22, 'r'],
+  ['Sinus Gangeticus', 'Bay of Bengal', 15.5, 89.8, 0.45, 0, 'r'],
+  ['Mare Andamanicum', 'Andaman Sea', 11.0, 96.6, 0.3, -1.3, 'r'],
+  ['Sinus Perimulicus', 'Gulf of Siam', 10.0, 102.0, 0.26, 0, 'r'],
+  ['Magnus Sinus', 'South China Sea', 13.5, 114.0, 0.5, 0, 'r'],
+  ['Mare Iabadium', 'Java Sea', -5.0, 111.0, 0.32, 0, 'r'],
+  ['Oceanus Indicus', 'Indian Ocean', -8.0, 95.5, 0.48, 0, 'r'],
+  ['Oceanus Eous', 'Pacific Ocean', 15.0, 128.0, 0.48, 0, 'r'],
+  ['Mare Celebicum', 'Celebes Sea', 3.8, 122.5, 0.26, 0, 'r'],
+];

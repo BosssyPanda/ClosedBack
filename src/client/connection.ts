@@ -1,6 +1,7 @@
 import type { ClientMessage, ServerMessage } from '../game/protocol';
 import { Session } from '../game/session';
 import { EUROPE } from '../map';
+import { withMapLoading } from '../map/session-maps';
 import { serve } from '../host';
 import { TICK_MS } from '../game/config';
 
@@ -42,6 +43,7 @@ export async function connectSolo(): Promise<Connection> {
   // Some sandboxes refuse workers: run the same rules on the page instead.
   let handler: (msg: ServerMessage) => void = () => {};
   let inbound: (msg: ClientMessage) => void = () => {};
-  serve(new Session(EUROPE), TICK_MS, (msg) => handler(msg), (fn) => { inbound = fn; });
+  const session = new Session(EUROPE);
+  serve(session, TICK_MS, (msg) => handler(msg), (fn) => { inbound = withMapLoading(session, fn); });
   return { send: (m) => setTimeout(() => inbound(m), 0), onMessage: (fn) => { handler = fn; }, mode: 'page' };
 }
