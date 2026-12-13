@@ -15,10 +15,11 @@ export const DEFAULT_MATCH_MINUTES = 0;
 /** Minutes before the end when everyone gets a warning. */
 export const TIME_WARNINGS = [5, 1];
 
-// Early game, retuned 13 Dec 2026 after Cindy's playtest ("very hard to gain troops and coin"):
-// more troops at the start, faster regrowth, cheaper empty land, more gold, cheaper first city.
+// Pace, 13 Dec 2026: Cindy found the game too fast with gold too easy, and picked an OpenFront-like
+// pace (numbers measured against her OpenFront match): little starting gold, gold income a third of
+// before, slower troop regrowth, empty land three times dearer. tests/pace.test.ts measures it.
 export const START_TROOPS = 8000;
-export const START_GOLD = 1200;
+export const START_GOLD = 300;
 export const TRIBE_START_TROOPS = 900;
 export const SPAWN_RADIUS = 4;
 export const TRIBE_SPAWN_RADIUS = 3;
@@ -36,11 +37,11 @@ export function troopCap(tiles: number, cities: number, tribe: boolean, bonus = 
 }
 /** Troops gained per second. Fastest around half the cap. */
 export function troopGrowth(troops: number, cap: number, tribe: boolean): number {
-  const g = (45 + troops * 0.075) * Math.max(0, 1 - troops / cap);
+  const g = (32 + troops * 0.052) * Math.max(0, 1 - troops / cap);
   return tribe ? g * TRIBE_GROWTH : g;
 }
 export function goldIncome(tiles: number, cities: number, bonus = 1): number {
-  return (25 + 2 * Math.sqrt(tiles) + CITY_GOLD * cities) * bonus;
+  return ((25 + 2 * Math.sqrt(tiles) + CITY_GOLD * cities) * bonus) / 3;
 }
 
 export const CITY_TROOPS = 9000;
@@ -78,12 +79,24 @@ export const SIGNAL_TOWER_SIGHT = 20; // medieval watchtowers
 export const ATTACK_REVEAL = 2;
 
 /** Attacks. */
-export const WILD_COST = 10; // troops lost per empty tile
+export const WILD_COST = 30; // troops lost per empty tile
 export const ATTACK_LOSS = 1.6; // attacker loss per tile, times defender troops per tile
+/** Base loss per tile when taking someone's land, as a share of WILD_COST (before odds and forts). */
+export const HELD_BASE = 0.3;
 export const TRIBE_DEFENCE = 0.45; // tribes are easier to attack
 export const WILD_SPEED = 0.6;
 export const ENEMY_SPEED = 0.25;
 export const MAX_TILES_PER_TICK = 60;
+/**
+ * Odds (as in OpenFront): against a realm, the attacker's losses per tile are multiplied by
+ * (defender's troops / troops in the march), kept between ODDS_MIN and ODDS_MAX. A big army falls
+ * on a small realm cheaply; a small march into a big realm bleeds.
+ */
+export const ODDS_MIN = 0.5;
+export const ODDS_MAX = 2;
+/** A march that outnumbers the defender moves faster (up to RUSH_MAX), a much smaller one slower. */
+export const RUSH_MIN = 0.67;
+export const RUSH_MAX = 2.5;
 /** Share of a march's remaining troops that come home when it is pulled back. */
 export const RETREAT_KEEP = 0.8;
 /** Spearhead marches: how hard an attack pulls toward the spot you clicked (per tile of distance). */
@@ -110,8 +123,8 @@ export interface UnitStats {
 export const UNITS: Record<UnitType, UnitStats> = {
   infantry: { name: 'Infantry', medieval: 'Men-at-arms', speed: 1, loss: 1, fort: 1, goldPer1000: 0, needs: null },
   archers: { name: 'Archers', medieval: 'Crossbowmen', speed: 1, loss: 1, fort: 1, goldPer1000: 0, needs: null },
-  cavalry: { name: 'Cavalry', medieval: 'Knights', speed: 2.2, loss: 1.25, fort: 1.6, goldPer1000: 100, needs: 'stables' },
-  siege: { name: 'Siege', medieval: 'Trebuchets', speed: 0.55, loss: 1.15, fort: 0.25, goldPer1000: 90, needs: 'workshop' },
+  cavalry: { name: 'Cavalry', medieval: 'Knights', speed: 2.2, loss: 1.25, fort: 1.6, goldPer1000: 35, needs: 'stables' },
+  siege: { name: 'Siege', medieval: 'Trebuchets', speed: 0.55, loss: 1.15, fort: 0.25, goldPer1000: 30, needs: 'workshop' },
   scouts: { name: 'Scouts', medieval: 'Fast scouts', speed: 1, loss: 1, fort: 1, goldPer1000: 0, needs: null },
 };
 /** Medieval troops: men-at-arms lose fewer troops, knights ride faster, trebuchets ignore more walls. */
@@ -151,7 +164,7 @@ export interface ResearchStats { name: string; era: number; gold: number; second
  * first minutes, medieval upgrades follow the new era.
  */
 export const RESEARCH: Record<ResearchId, ResearchStats> = {
-  medieval: { name: 'Medieval era', era: 0, gold: 8000, seconds: 90, after: 8, text: 'Knights, crossbows, trebuchets and signal towers. More gold and troops.' },
+  medieval: { name: 'Medieval era', era: 0, gold: 5000, seconds: 90, after: 8, text: 'Knights, crossbows, trebuchets and signal towers. More gold and troops.' },
   iron: { name: 'Iron weapons', era: 0, gold: 2500, seconds: 45, text: 'Our attacks lose 20% fewer troops.' },
   relays: { name: 'Horse relays', era: 0, gold: 2000, seconds: 45, text: 'Our riders bring news 60% faster.' },
   walls: { name: 'Stone walls', era: 0, gold: 2500, seconds: 45, text: 'Cities and garrisons defend harder.' },

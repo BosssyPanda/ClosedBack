@@ -39,14 +39,14 @@ const STANDARD: General = {
 };
 
 /**
- * How hard a country pushes as the match goes on. Big wars get bolder after 20 minutes, and a
- * country that already holds much of the map goes for the win, so long matches reach an end.
+ * How hard a country pushes as the match goes on. Wars get bolder after 12 minutes, and a
+ * country that already holds a fifth of the map goes for the win, so matches reach 80% (no clock).
  */
 function drive(g: Game, p: Player): { bolder: number; more: number; fronts: number } {
   const minutes = g.tick / TICKS_PER_SECOND / 60;
-  const late = Math.min(1, Math.max(0, (minutes - 20) / 40));
+  const late = Math.min(1, Math.max(0, (minutes - 12) / 20));
   const share = p.tiles / Math.max(1, g.map.playableTiles);
-  const leader = share > 0.3 ? Math.min(1, (share - 0.3) / 0.25) : 0;
+  const leader = share > 0.2 ? Math.min(1, (share - 0.2) / 0.25) : 0;
   return {
     bolder: 0.12 * late + 0.2 * leader,
     more: 0.08 * late + 0.15 * leader,
@@ -163,10 +163,19 @@ function tryBuild(g: Game, p: Player, type: BuildingType, tile: number): boolean
 function build(g: Game, p: Player, k: Knowledge, s: Survey, gen: General): void {
   const map = g.map;
   const costs = g.costs(p);
+  // Save up for the medieval era in the last minute and a half before it opens.
+  const minute = g.tick / TICKS_PER_SECOND / 60;
+  const opens = RESEARCH.medieval.after ?? 0;
+  if (p.era === 0 && !p.research && p.tiles > 260 && minute >= opens - 1.5 && p.gold < RESEARCH.medieval.gold + 800) return;
   const ratio = p.troops / g.cap(p);
   const countries = [...s.enemies].filter(([id]) => g.players[id].kind !== 'tribe');
   const interior = s.own.filter((t) => k.live[t]);
 
+  // Cities first while there is room: they pay for everything else (every country, general or not).
+  if (p.gold >= costs.city && ratio > 0.2 && p.counts.city < 2 + s.ownKnown / 1500) {
+    const safe = interior.filter((t) => ![...k.buildings.keys()].some((b) => map.dist(b, t) < 6));
+    if (safe.length && tryBuild(g, p, 'city', g.rng.pick(safe))) return;
+  }
   // Stables early for cavalry lovers, workshop once a country with walls is next door.
   if (p.counts.stables === 0 && p.gold >= costs.stables && (gen.favourite === 'cavalry' || p.tiles > 260)) {
     if (tryBuild(g, p, 'stables', freeSpot(g, k, interior, p.capital, 3))) return;
@@ -181,11 +190,6 @@ function build(g: Game, p: Player, k: Knowledge, s: Survey, gen: General): void 
     if (aim < 0) aim = countries.length ? countries[0][1].tiles[0] : s.wild.length ? s.wild[0] : s.own[0];
     const spots = s.own.filter((t) => !k.live[t] && !k.sightSources.some((src) => map.dist(src.tile, t) < 12));
     if (tryBuild(g, p, 'tower', freeSpot(g, k, spots, aim))) return;
-  }
-  // Cities first while there is room: they pay for everything else (every country, general or not).
-  if (p.gold >= costs.city && ratio > 0.5 && p.counts.city < 2 + s.ownKnown / 1500) {
-    const safe = interior.filter((t) => ![...k.buildings.keys()].some((b) => map.dist(b, t) < 6));
-    if (safe.length && tryBuild(g, p, 'city', g.rng.pick(safe))) return;
   }
   // Garrisons on the border with other countries.
   const wantGarrisons = Math.min(12, Math.floor((s.ownKnown / 1200) * gen.garrisons) + (gen.garrisons > 1 ? 1 : 0));
@@ -255,6 +259,18 @@ function pickUnit(g: Game, p: Player, k: Knowledge, _gen: General, target: numbe
 function attack(g: Game, p: Player, k: Knowledge, gen: General, tile: number, send: number, unit?: UnitType): boolean {
   const target = k.owner[tile];
   const before = p.troops;
+  // Marches on each other meet in the field and the smaller one is destroyed. If they are marching
+  // on us, send enough to beat their march (we see it on our own land), or hold back and defend.
+  if (target) {
+    let incoming = 0, ours = 0;
+    for (const a of g.marchesOn(p.id)) if (a.attacker === target) incoming += a.troops;
+    for (const a of g.attacksBy(p.id)) if (a.target === target) ours += a.troops;
+    const need = incoming * 1.15 - ours;
+    if (incoming > 0 && need > p.troops * send) {
+      if (need > p.troops * 0.85) return false;
+      send = need / p.troops;
+    }
+  }
   const u = unit && g.canUse(p, unit) && p.gold >= g.unitGold(unit, p.troops * send) ? unit : pickUnit(g, p, k, gen, target, tile, p.troops * send);
   // The order names the owner we believe holds the land, from our own news.
   g.startAttack(p.id, tile, send, u, target);
@@ -281,7 +297,7 @@ function fight(g: Game, p: Player, k: Knowledge, s: Survey, gen: General, mem: M
   const push = drive(g, p);
   const maxRunning = (gen.signature === 'raids' && p.general ? 3 : 2) + Math.min(3, push.fronts);
   const boldness = Math.max(0.3, gen.boldness - push.bolder);
-  const send = Math.min(0.65, gen.send + push.more);
+  const send = Math.min(0.7, gen.send + push.more);
 
   // Alexander's hammer blow lands a few seconds after the pinning attack.
   if (mem.anvil && g.tick >= mem.anvil.tick) {
@@ -321,13 +337,18 @@ function fight(g: Game, p: Player, k: Knowledge, s: Survey, gen: General, mem: M
   }
   // Tribes are easy land; countries need more troops, as bold as the general is. Keep fighting the
   // country we fought last until it falls, so wars end instead of dragging on everywhere.
+  // Weak neighbours first: their troops are known when we watch their border live (the same rule
+  // that shows a person rivals' troops), and a big army falls on a small realm cheaply (odds).
   const options: { id: number; score: number }[] = [];
   for (const [id, e] of s.enemies) {
     if (running.some((a) => a.target === id)) continue;
     const tribe = g.players[id].kind === 'tribe';
     if (!tribe && ratio < boldness) continue;
     if (tribe && ratio < 0.45) continue;
-    options.push({ id, score: (tribe ? 1000 : 0) + (id === mem.lastTarget ? 600 : 0) + e.count });
+    const seen = e.tiles.some((t) => k.live[t]);
+    const odds = seen ? g.troopsOf(id) / Math.max(1, p.troops * send) : 1;
+    const weak = odds < 0.6 ? 500 : odds < 1.2 ? 250 : odds > 2.5 ? -300 : 0;
+    options.push({ id, score: (tribe ? 1000 : 0) + (id === mem.lastTarget ? 400 : 0) + weak + e.count });
   }
   options.sort((a, b) => b.score - a.score);
   for (const { id: pick } of options.slice(0, 3)) {
@@ -342,7 +363,9 @@ function fight(g: Game, p: Player, k: Knowledge, s: Survey, gen: General, mem: M
 function strike(g: Game, p: Player, k: Knowledge, s: Survey, gen: General, mem: Memory, running: Attack[], pick: number, send: number): boolean {
   const e = s.enemies.get(pick)!;
   const tribe = g.players[pick].kind === 'tribe';
-  if (!p.general || tribe) return attack(g, p, k, gen, g.rng.pick(e.tiles), tribe ? 0.35 : send);
+  // Generals show their style from the first minute: against tribes too, half the time.
+  if (!p.general || (tribe && g.rng.next() < 0.5)) return attack(g, p, k, gen, g.rng.pick(e.tiles), tribe ? 0.35 : send);
+  if (tribe) send = 0.35;
   switch (gen.signature) {
     case 'hammer-anvil': {
       // Pin with infantry, then strike the far side with cavalry a few seconds later.

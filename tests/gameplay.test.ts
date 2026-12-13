@@ -54,22 +54,25 @@ function borderTileOf(g: Game, me: Player, kind: Player['kind'] | 'wild'): numbe
 }
 
 describe('early game', () => {
-  it('a new player can afford a city in 15 s and attack well within 60 s', () => {
+  it('a new player can afford a city in about a minute and attack right away', () => {
     const { g, me } = solo(4);
     expect(me.troops).toBeGreaterThanOrEqual(8000);
     run(g, 150);
-    expect(me.gold).toBeGreaterThanOrEqual(buildingCost('city', me.counts.city));
+    // Gold is scarce (OpenFront-like pace, Cindy 13 Dec): the first new city takes about a minute.
+    expect(me.gold).toBeLessThan(buildingCost('city', me.counts.city));
 
     // At 15 s: half the army settles empty land.
     const before = me.tiles;
     g.handle(HUMAN, { type: 'attack', tile: borderTileOf(g, me, 'wild'), ratio: 0.5 });
     run(g, 300);
-    expect(me.tiles - before).toBeGreaterThan(250);
+    expect(me.tiles - before).toBeGreaterThan(150);
 
     // By 60 s the army has regrown enough for a real attack on a tribe next door.
     run(g, 150);
     expect(g.tick).toBeLessThanOrEqual(610);
     expect(me.troops).toBeGreaterThan(9000);
+    run(g, 50);
+    expect(me.gold).toBeGreaterThanOrEqual(buildingCost('city', me.counts.city)); // by 65 s
     let tribeTile = borderTileOf(g, me, 'tribe');
     for (let i = 0; tribeTile < 0 && i < 6; i++) {
       g.handle(HUMAN, { type: 'attack', tile: borderTileOf(g, me, 'wild'), ratio: 0.4 });
@@ -93,6 +96,7 @@ describe('troop types', () => {
       const { g, me } = solo(7);
       grow(g, me);
       run(g, 300);
+      me.troops = 40000; // enough that the 3 s race measures speed, not running out of troops
       const target = borderTileOf(g, me, 'wild');
       if (unit === 'cavalry') {
         g.handle(HUMAN, { type: 'attack', tile: target, ratio: 0.3, unit });
@@ -309,6 +313,7 @@ describe('spearhead marches', () => {
       if (map.isLand(t) && g.owner[t] === 0) target = t;
     }
     const border = borderTileOf(g, me, 'wild');
+    me.troops = 60000; // still marching when we look at the screen below
     g.handle(HUMAN, { type: 'attack', tile: target, ratio: 0.5 });
     expect(border).toBeGreaterThanOrEqual(0);
     const a = g.attacksBy(HUMAN)[0];

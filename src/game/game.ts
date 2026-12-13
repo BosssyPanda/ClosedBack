@@ -1,7 +1,7 @@
 import {
-  ATTACK_LOSS, ATTACK_REVEAL, BUILDING_GAP, CAPITAL_SIGHT, CASTLE_BONUS, CITY_DEFENCE, CITY_PLUNDER, CITY_RADIUS,
+  ATTACK_LOSS, ATTACK_REVEAL, HELD_BASE, BUILDING_GAP, CAPITAL_SIGHT, CASTLE_BONUS, CITY_DEFENCE, CITY_PLUNDER, CITY_RADIUS,
   CROSSBOW_DEFENCE, ENEMY_SPEED, FAST_SCOUT_SIGHT, FAST_SCOUT_SPEED, GARRISON_DEFENCE, GARRISON_RADIUS, IRON_LOSS,
-  LONGBOW_BONUS, MAX_POSTS, MAX_SCOUTS, MAX_TILES_PER_TICK, MEDIEVAL_CAP, MEDIEVAL_CAVALRY_SPEED, MEDIEVAL_GOLD,
+  LONGBOW_BONUS, MAX_POSTS, MAX_SCOUTS, MAX_TILES_PER_TICK, ODDS_MAX, ODDS_MIN, RUSH_MAX, RUSH_MIN, MEDIEVAL_CAP, MEDIEVAL_CAVALRY_SPEED, MEDIEVAL_GOLD,
   MEDIEVAL_INFANTRY_LOSS, MEDIEVAL_SIEGE_FORT, MIN_POST_TROOPS, MIN_SPAWN_GAP, NEWS_CELL, NOTICE_TICKS, ONE_ONLY,
   PIGEON_RANGE, POST_DEFENCE, POST_RADIUS, RELAY_SPEED, RESEARCH, RETREAT_KEEP, RIDER_COOLDOWN_TICKS, RIDER_SIGHT, RIDER_SPEED,
   HELD_LAND_SPEED, ROUGH_LOSS, SCOUT_GOLD, SCOUT_LINGER_TICKS, SCOUT_SIGHT, SCOUT_SIGHT_EVERY, SCOUT_SPEED, SCOUT_TROOPS, SIGNAL_RANGE,
@@ -358,7 +358,12 @@ export class Game {
     const target = expect !== undefined && expect !== attackerId && (expect === 0 || this.players[expect]) ? expect : this.owner[tile];
     if (target === attackerId) { p.toast = 'Our troops could not find an enemy there.'; return; }
     const tp = target ? this.players[target] : null;
-    if (tp && !tp.alive) { p.toast = 'Our troops could not reach that land from our borders.'; return; }
+    if (tp && !tp.alive) {
+      // That realm has fallen, so our news of the land is old: look again.
+      if (expect !== undefined) (p.looks ??= []).push(tile);
+      p.toast = 'Our troops found that land in other hands and held back. Look again.';
+      return;
+    }
     // The quiet start: computer players never march on a person in the first minutes.
     if (tp && p.kind !== 'human' && tp.kind === 'human' && this.inPeace()) return;
     if (!this.canUse(p, unit)) { p.toast = `Build ${UNITS[unit].needs === 'stables' ? 'stables' : 'a workshop'} first to train ${this.unitName(p, unit).toLowerCase()}.`; return; }
@@ -439,6 +444,16 @@ export class Game {
         });
       }
     }
+  }
+
+  /** Marches on a player's land right now. A realm always sees the enemy columns inside its borders. */
+  marchesOn(playerId: number): Attack[] {
+    return this.attacks.filter((a) => a.target === playerId);
+  }
+
+  /** A realm's troops. Computer players only ask about neighbours whose border they watch live. */
+  troopsOf(playerId: number): number {
+    return this.players[playerId]?.troops ?? 0;
   }
 
   /** True during the quiet start, when computer players leave people alone. */
@@ -753,7 +768,33 @@ export class Game {
     return goldIncome(p.tiles, p.counts.city, p.era >= 1 ? MEDIEVAL_GOLD : 1);
   }
 
+  /**
+   * Two realms marching on each other meet in the field (as in OpenFront): the smaller march is
+   * destroyed and the bigger one loses as many troops. Ends tug-of-war wars between giants.
+   */
+  private clash(): void {
+    for (const a of [...this.attacks]) {
+      if (!a.target || a.troops <= 0) continue;
+      const b = this.attacks.find((x) => x.attacker === a.target && x.target === a.attacker && x.troops > 0);
+      if (!b) continue;
+      const m = Math.min(a.troops, b.troops);
+      a.troops -= m;
+      b.troops -= m;
+      for (const [x, y] of [[a, b], [b, a]] as const) {
+        const p = this.players[x.attacker];
+        if (p.kind !== 'human' || !p.alive) continue;
+        const them = this.displayName(y.attacker, p.id), town = this.map.nearestTown(x.focus);
+        const text = x.troops > 0
+          ? `Our army near ${town} met a march from ${them} and destroyed it. ${Math.round(x.troops)} troops march on.`
+          : `Our march near ${town} met a bigger army from ${them} and was destroyed.`;
+        this.report(p.id, 'self', text, x.focus, 0);
+      }
+      for (const x of [a, b]) if (x.troops <= 0) this.removeAttack(x);
+    }
+  }
+
   private runAttacks(): void {
+    this.clash();
     for (const a of [...this.attacks]) {
       const att = this.players[a.attacker];
       if (!att.alive) { this.removeAttack(a); continue; }
@@ -761,7 +802,10 @@ export class Game {
       // Fast troops ride quickly through empty land; against defended land most of that lead is lost.
       let unitSp = this.unitSpeed(att, a.unit);
       if (def && unitSp > 1) unitSp = 1 + (unitSp - 1) * HELD_LAND_SPEED;
-      const speed = (!def ? WILD_SPEED : def.kind === 'tribe' ? (WILD_SPEED + ENEMY_SPEED) / 2 : ENEMY_SPEED) * unitSp;
+      // Odds: how many troops the defender has against this march.
+      const odds = def ? Math.min(ODDS_MAX, Math.max(ODDS_MIN, def.troops / Math.max(1, a.troops))) : 1;
+      const rush = def ? Math.min(RUSH_MAX, Math.max(RUSH_MIN, a.troops / Math.max(1, def.troops))) : 1;
+      const speed = (!def ? WILD_SPEED : def.kind === 'tribe' ? (WILD_SPEED + ENEMY_SPEED) / 2 : ENEMY_SPEED) * unitSp * rush;
       const want = Math.min(MAX_TILES_PER_TICK, Math.max(1, Math.ceil(Math.sqrt(a.heap.size) * speed)));
       const lossMult = this.unitLoss(att, a.unit);
       let got = 0, tries = want * 4, ended = false;
@@ -774,7 +818,7 @@ export class Game {
           const density = def.troops / Math.max(1, def.tiles);
           const d = this.defenceAt(t, def.id, a.unit, att);
           post = d.post;
-          cost = (WILD_COST * 0.5 + density * ATTACK_LOSS * (def.kind === 'tribe' ? TRIBE_DEFENCE : 1)) * d.mult;
+          cost = (WILD_COST * HELD_BASE + density * ATTACK_LOSS * (def.kind === 'tribe' ? TRIBE_DEFENCE : 1)) * d.mult * odds;
           defLoss = density;
         } else {
           if (ROUGH.has(this.map.ground[t])) cost *= ROUGH_LOSS[a.unit];
