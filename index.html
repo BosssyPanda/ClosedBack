@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>ClosedBack news prototype</title>
+  <meta name="claude:search" content="A browser strategy game prototype on a painted parchment map of ancient Europe. You grow your realm against tribes and AI countries, but news of enemy attacks on your land arrives late, carried by riders, unless a watchtower sees it. Territory game in the style of a land-grab .io game with fog of war." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=IM+Fell+English:ital@0;1&family=Alegreya+Sans:wght@400;500;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/src/style.css" />
+</head>
+<body>
+  <canvas id="map"></canvas>
+
+  <div id="hud" class="panel" hidden>
+    <div class="stat" title="Troops you have now, out of the most your land can feed. Always live.">
+      <span class="ico" data-ico="troops"></span><span class="lbl">Troops</span>
+      <b id="troops">0</b><span class="sub" id="troopcap"></span>
+      <span class="bar"><span id="troopbar"></span></span>
+    </div>
+    <div class="stat" title="Gold for buildings. Always live.">
+      <span class="ico" data-ico="gold"></span><span class="lbl">Gold</span>
+      <b id="gold">0</b><span class="sub" id="goldrate"></span>
+    </div>
+    <div class="stat" title="Share of the map you hold, as far as your news tells you. 80% wins.">
+      <span class="ico" data-ico="land"></span><span class="lbl">Land</span>
+      <b id="land">0%</b><span class="sub">of 80%</span>
+    </div>
+    <div class="stat" title="Match time">
+      <span class="ico" data-ico="clock"></span><b id="clock">0:00</b>
+    </div>
+    <ul id="marches"></ul>
+  </div>
+
+  <div id="controls" class="panel" hidden>
+    <span class="lbl">Attack size</span>
+    <button data-ratio="0.25"><span class="key">1</span>25%</button>
+    <button data-ratio="0.5" class="on"><span class="key">2</span>50%</button>
+    <button data-ratio="0.75"><span class="key">3</span>75%</button>
+    <span class="sep"></span>
+    <button id="pause"><span class="ico" data-ico="pause"></span><span id="pauselbl">Pause</span></button>
+  </div>
+
+  <aside id="feed" class="panel" hidden>
+    <h2>News</h2>
+    <ol id="reports"></ol>
+  </aside>
+
+  <div id="legend" class="panel" hidden>
+    <div><span class="sw live"></span>Bright land: you see it live (dashed circles)</div>
+    <div><span class="sw stale"></span>Faded land: old news; the older, the paler</div>
+    <div><span class="sw unknown"></span>Brown haze: never seen</div>
+    <div><span class="sw rider"></span>Rider: news on its way to your capital</div>
+  </div>
+
+  <div id="banner" hidden></div>
+  <div id="menu" class="panel" hidden></div>
+  <div id="tip" hidden></div>
+
+  <div id="start" class="overlay">
+    <div class="card">
+      <h1>The news prototype</h1>
+      <p class="lead">Grow your realm across ancient Europe. You see your own marches as they happen, but you hear late what others do to you.</p>
+      <ul class="how">
+        <li><span class="ico" data-ico="star"></span>Click open land to found your capital.</li>
+        <li><span class="ico" data-ico="sword"></span>Click any land to march on it or build there.</li>
+        <li><span class="ico" data-ico="rider"></span>Riders bring news from lands you cannot see. Watchtowers see live.</li>
+        <li><span class="ico" data-ico="land"></span>Hold 80% of the land to win.</li>
+      </ul>
+      <button id="go" disabled>Painting the map…</button>
+      <p class="small">Milestone 1 test build. Desktop browsers. Drag to move the map, scroll to zoom.</p>
+    </div>
+  </div>
+
+  <div id="end" class="overlay" hidden>
+    <div class="card">
+      <h1 id="endtitle"></h1>
+      <p class="lead" id="endtext"></p>
+      <div class="row">
+        <button id="keep" hidden>Keep playing</button>
+        <button id="again">New match</button>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>

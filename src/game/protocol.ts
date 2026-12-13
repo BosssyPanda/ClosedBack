@@ -12,7 +12,7 @@ export type Intent =
   | { type: 'build'; tile: number; building: BuildingType };
 
 export type ClientMessage =
-  | { type: 'start'; seed: number }
+  | { type: 'start'; seed: number; speed?: number }
   | { type: 'intent'; intent: Intent }
   | { type: 'pause'; paused: boolean }
   | { type: 'keepPlaying' };
@@ -34,6 +34,10 @@ export interface Report {
   tile: number; // where it happened (-1 if nowhere)
   /** How old the news was when it reached you, in seconds. 0 = live. */
   ageSec: number;
+  /** Rider reports: who took the land, how many tiles, and the nearest town. */
+  attacker?: number;
+  tiles?: number;
+  place?: string;
 }
 
 export interface RiderView {
@@ -98,4 +102,4 @@ export interface ViewMessage {
   result?: { winner: number; youWon: boolean; keepPlaying: boolean };
 }
 
-export type ServerMessage = InitMessage | ViewMessage;
+export type ServerMessage = InitMessage | ViewMessage | { type: 'ready' };

@@ -54,8 +54,8 @@ export const MAX_TILES_PER_TICK = 60;
 /** News. */
 export const RIDER_SPEED = 6; // tiles per second
 export const NOTICE_TICKS = 10; // time before a rider sets off
-export const RIDER_COOLDOWN_TICKS = 50; // one rider per area this often
-export const NEWS_CELL = 12; // news is grouped by areas of this many tiles
-export const SNAPSHOT_CELLS = 1; // a rider describes its area plus this many areas around it
+export const RIDER_COOLDOWN_TICKS = 80; // one rider per area this often
+export const NEWS_CELL = 20; // news is grouped by areas of this many tiles
+export const RIDER_SIGHT = 20; // a rider describes the land within this many tiles of where it set off
 export const TOWER_ALARM_COOLDOWN_TICKS = 100;
 export const MAX_REPORTS = 60;

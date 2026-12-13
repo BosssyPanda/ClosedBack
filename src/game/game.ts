@@ -1,13 +1,13 @@
 import {
   ATTACK_LOSS, ATTACK_REVEAL, BUILDING_GAP, CAPITAL_SIGHT, ENEMY_SPEED, MAX_TILES_PER_TICK, MIN_SPAWN_GAP,
-  NEWS_CELL, NOTICE_TICKS, RIDER_COOLDOWN_TICKS, RIDER_SPEED, SNAPSHOT_CELLS, SPAWN_RADIUS, START_TROOPS,
+  NEWS_CELL, NOTICE_TICKS, RIDER_COOLDOWN_TICKS, RIDER_SIGHT, RIDER_SPEED, SPAWN_RADIUS, START_TROOPS,
   TICKS_PER_SECOND, TOWER_ALARM_COOLDOWN_TICKS, TOWER_SIGHT, TRIBE_DEFENCE, TRIBE_SPAWN_RADIUS,
   TRIBE_START_TROOPS, WILD_COST, WILD_SPEED, WIN_SHARE, cityCost, goldIncome, towerCost, troopCap, troopGrowth,
 } from './config';
 import { TileHeap } from './heap';
 import { Building, Knowledge } from './knowledge';
 import { GameMap, tileAtLatLon } from './map';
-import type { BuildingType, Intent, PlayerInfo, PlayerKind, ReportKind } from './protocol';
+import type { BuildingType, Intent, PlayerInfo, PlayerKind, Report, ReportKind } from './protocol';
 import { Rng } from './rng';
 import { COUNTRIES, HUMAN_COLOR, TRIBES, TRIBE_COLORS } from './setup';
 import { thinkCountry, thinkTribe } from './ai';
@@ -250,10 +250,17 @@ export class Game {
     this.attacks.push(a);
   }
 
+  /** Which border tile a march takes next: tiles hugged by our land first, a bit of chance, and a pull toward where we clicked. */
   private priority(a: Attack, t: number): number {
+    const m = this.map, w = m.width, x = t % w, y = (t / w) | 0;
     let adj = 0;
-    this.map.forNeighbors(t, (n) => { if (this.owner[n] === a.attacker) adj++; });
-    return adj + this.rng.next() * 0.8 - this.map.dist(t, a.focus) * 0.015;
+    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+      if (!dx && !dy) continue;
+      const nx = x + dx, ny = y + dy;
+      if (nx < 0 || ny < 0 || nx >= w || ny >= m.height) continue;
+      if (this.owner[ny * w + nx] === a.attacker) adj += dx && dy ? 0.7 : 1;
+    }
+    return adj + this.rng.next() * 3 - m.dist(t, a.focus) * 0.04;
   }
 
   private build(playerId: number, tile: number, type: BuildingType): void {
@@ -345,11 +352,12 @@ export class Game {
     const p = this.players[a.attacker];
     if (p.alive) p.troops += Math.max(0, a.troops);
     this.removeAttack(a);
-    if (p.kind === 'human' && p.alive) {
-      const where = this.displayName(a.target, p.id);
+    if (p.kind === 'human' && p.alive && (a.target !== 0 || a.taken === 0)) {
+      const where = a.target ? this.displayName(a.target, p.id) : 'empty land';
+      const town = this.map.nearestTown(a.focus);
       const text = a.taken > 0
-        ? `Our march into ${where} has stopped. We took ${a.taken} tiles.`
-        : `Our march into ${where} gained nothing.`;
+        ? `Our march into ${where} near ${town} has stopped after taking ${a.taken} ${a.taken === 1 ? 'tile' : 'tiles'}.`
+        : `Our march into ${where} near ${town} gained nothing.`;
       this.report(p.id, 'self', text, a.focus, 0);
     }
   }
@@ -501,7 +509,7 @@ export class Game {
         k.pending.delete(cell);
         k.lastRider.set(cell, this.tick);
         if (me.capital < 0) continue;
-        this.dispatchRider(k, cell, pn.origin, pn.firstTick, pn.lost, me.capital);
+        this.dispatchRider(k, pn.origin, pn.firstTick, pn.lost, me.capital);
       }
     }
     const arrived = this.riders.filter((r) => r.arriveTick <= this.tick);
@@ -511,19 +519,15 @@ export class Game {
     }
   }
 
-  private dispatchRider(k: Knowledge, cell: number, origin: number, firstTick: number, lost: Map<number, number>, capital: number): void {
-    const cx = cell % this.cellsX, cy = Math.floor(cell / this.cellsX);
+  private dispatchRider(k: Knowledge, origin: number, firstTick: number, lost: Map<number, number>, capital: number): void {
+    // The rider tells what the land around where it set off looked like at that moment.
     const tiles: number[] = [];
     const snapBuildings = new Map<number, Building>();
-    const x0 = Math.max(0, (cx - SNAPSHOT_CELLS) * NEWS_CELL), x1 = Math.min(this.map.width, (cx + SNAPSHOT_CELLS + 1) * NEWS_CELL);
-    const y0 = Math.max(0, (cy - SNAPSHOT_CELLS) * NEWS_CELL), y1 = Math.min(this.map.height, (cy + SNAPSHOT_CELLS + 1) * NEWS_CELL);
-    for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
-      const t = y * this.map.width + x;
-      if (!this.map.isLand(t)) continue;
+    this.map.forRadius(origin, RIDER_SIGHT, (t) => {
       tiles.push(t);
       const b = this.buildings.get(t);
       if (b) snapBuildings.set(t, { ...b });
-    }
+    });
     const snapTiles = Int32Array.from(tiles);
     const snapOwners = new Uint16Array(snapTiles.length);
     for (let i = 0; i < snapTiles.length; i++) snapOwners[i] = this.owner[snapTiles[i]];
@@ -555,15 +559,15 @@ export class Game {
     const who = parts.join(' and ');
     const whoCap = who.charAt(0).toUpperCase() + who.slice(1);
     const age = (this.tick - r.departTick) / TICKS_PER_SECOND;
-    this.report(r.owner, 'rider', `${whoCap} took ${total} ${total === 1 ? 'tile' : 'tiles'} of our land near ${r.place}.`, r.from, age);
+    this.report(r.owner, 'rider', `${whoCap} took ${total} ${total === 1 ? 'tile' : 'tiles'} of our land near ${r.place}.`, r.from, age, { attacker: mainAttacker, tiles: total, place: r.place });
     k.recentLosses.push({ attacker: mainAttacker, tile: r.from, tick: this.tick });
     if (k.recentLosses.length > 20) k.recentLosses.shift();
   }
 
-  report(playerId: number, kind: ReportKind, text: string, tile: number, ageSec: number): void {
+  report(playerId: number, kind: ReportKind, text: string, tile: number, ageSec: number, extra?: Partial<Report>): void {
     const k = this.knowledge.get(playerId);
     if (!k) return;
-    k.addReport({ id: this.reportSeq++, tick: this.tick, kind, text, tile, ageSec });
+    k.addReport({ id: this.reportSeq++, tick: this.tick, kind, text, tile, ageSec, ...extra });
   }
 
   // ---------------------------------------------------------------- end of match
