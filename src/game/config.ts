@@ -124,8 +124,17 @@ export const RUSH_MIN = 0.67;
 export const RUSH_MAX = 2.5;
 /** Share of a march's remaining troops that come home when it is pulled back. */
 export const RETREAT_KEEP = 0.8;
-/** Spearhead marches: how hard an attack pulls toward the spot you clicked (per tile of distance). */
-export const SPEARHEAD_PULL = 0.45;
+/**
+ * Spearhead marches: how hard an attack pulls toward the spot you clicked (per tile of distance).
+ * Kept low against COMPACT_*, so a march advances as a broad wedge, not a thin snaking strip
+ * (13 Dec 2026: was 0.45 with 0.5/0.35, which left strips about 9 times longer than wide).
+ */
+export const SPEARHEAD_PULL = 0.25;
+/** How much a march prefers tiles our land already wraps around (keeps conquests compact). */
+export const COMPACT_ORTHO = 1.5;
+export const COMPACT_DIAG = 0.8;
+/** Randomness in which tile a march takes next (ragged but natural borders). */
+export const MARCH_JITTER = 0.6;
 
 /** News. */
 export const RIDER_SPEED = 6; // tiles per second

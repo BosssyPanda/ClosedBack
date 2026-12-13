@@ -6,7 +6,7 @@ import {
   MEDIEVAL_INFANTRY_LOSS, MEDIEVAL_SIEGE_FORT, MIN_POST_TROOPS, MIN_SPAWN_GAP, NEWS_CELL, NOTICE_TICKS, ONE_ONLY,
   PIGEON_RANGE, POST_DEFENCE, POST_RADIUS, RELAY_SPEED, RESEARCH, RETREAT_KEEP, RIDER_COOLDOWN_TICKS, RIDER_SIGHT, RIDER_SPEED,
   HELD_LAND_SPEED, ROUGH_LOSS, SCOUT_GOLD, SCOUT_LINGER_TICKS, SCOUT_SIGHT, SCOUT_SIGHT_EVERY, SCOUT_SPEED, SCOUT_TROOPS, SIGNAL_RANGE,
-  DEFAULT_DIFFICULTY, DIFFICULTY, SIGNAL_TOWER_SIGHT, SPAWN_RADIUS, SPEARHEAD_PULL, START_GOLD, START_TROOPS, TICKS_PER_SECOND,
+  DEFAULT_DIFFICULTY, DIFFICULTY, SIGNAL_TOWER_SIGHT, SPAWN_RADIUS, SPEARHEAD_PULL, COMPACT_ORTHO, COMPACT_DIAG, MARCH_JITTER, START_GOLD, START_TROOPS, TICKS_PER_SECOND,
   TOWER_ALARM_COOLDOWN_TICKS, TOWER_SIGHT, TRIBE_DEFENCE, TRIBE_SPAWN_RADIUS, TRIBE_START_TROOPS, UNITS, WALLS_BONUS,
   TIME_WARNINGS, DEFAULT_MATCH_MINUTES, MATCH_MINUTES, WILD_COST, WILD_SPEED, WIN_SHARE, buildingCost, goldIncome, troopCap, troopGrowth,
 } from './config';
@@ -479,9 +479,9 @@ export class Game {
       if (!dx && !dy) continue;
       const nx = x + dx, ny = y + dy;
       if (nx < 0 || ny < 0 || nx >= w || ny >= m.height) continue;
-      if (this.owner[ny * w + nx] === a.attacker) adj += dx && dy ? 0.35 : 0.5;
+      if (this.owner[ny * w + nx] === a.attacker) adj += dx && dy ? COMPACT_DIAG : COMPACT_ORTHO;
     }
-    return adj + this.rng.next() * 1.5 - m.dist(t, a.focus) * SPEARHEAD_PULL;
+    return adj + this.rng.next() * MARCH_JITTER - m.dist(t, a.focus) * SPEARHEAD_PULL;
   }
 
   // ---------------------------------------------------------------- troop types

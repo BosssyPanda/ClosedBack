@@ -96,7 +96,7 @@ describe('troop types', () => {
       const { g, me } = solo(7);
       grow(g, me);
       run(g, 300);
-      me.troops = 40000; // enough that the 3 s race measures speed, not running out of troops
+      me.troops = 100000; // enough that the 3 s race measures speed, not running out of troops
       const target = borderTileOf(g, me, 'wild');
       if (unit === 'cavalry') {
         g.handle(HUMAN, { type: 'attack', tile: target, ratio: 0.3, unit });
