@@ -6,6 +6,7 @@ import { TerrainMarks } from './terrain';
 import type { Palette } from './palette';
 import { formatAge, formatNumber, type ClientState, type Rgb } from './state';
 import { timed } from './perf';
+import { BURST_MS, drawShip, drawSquad, setArmyColours, type Squad } from './armies';
 
 let INK = '#1e1914';
 let TOKEN = '#efe6cf';
@@ -71,6 +72,10 @@ export class Renderer {
   private icons = new Map<string, HTMLCanvasElement>();
   private marks: TerrainMarks;
   private overlayKey = '';
+  /** Marches as drawn: smoothed head position (tiles), facing, most troops seen, last troops, last heavy loss. */
+  private marches = new Map<string, { x: number; y: number; dir: number; max: number; last: number; burstAt: number; seen: number }>();
+  private lastAnim = 0;
+  private lastFrame = 0;
   private miniKey = '';
   cam: Camera;
   hover = -1;
@@ -89,6 +94,7 @@ export class Renderer {
     this.ctx = overlay.getContext('2d')!;
     INK = pal.ink;
     TOKEN = pal.token;
+    setArmyColours(pal.ink, pal.token);
     const w = s.map.width, h = s.map.height;
     [this.terr, this.terrCtx] = makeCanvas(w, h);
     this.terrImg = this.terrCtx.createImageData(w, h);
@@ -189,7 +195,8 @@ export class Renderer {
     const s = this.s, m = s.map, w = m.width, pal = this.pal, full = !this.glmap;
     const pix = this.terrPix, edge = this.edgePix, fog = this.fogPix;
     const glowYou = rgba(pal.glowYou[0], pal.glowYou[1], pal.glowYou[2], 1);
-    const mistPx = rgba(pal.mist[0], pal.mist[1], pal.mist[2], 0.9);
+    // Minimap: land never seen keeps its painted colour under a light veil, as on the main map.
+    const mistPx = rgba(pal.mist[0], pal.mist[1], pal.mist[2], Math.min(0.9, pal.mistAlpha + 0.12));
     const mixTo = pal.staleMix;
     const cell = 36;
     const cellsX = Math.ceil(m.width / cell);
@@ -457,10 +464,13 @@ export class Renderer {
 
     // The markers on top are drawn again only when something they show changed, or while something moves.
     const flashing = !!this.flash && nowMs < this.flash.until;
-    const moving = s.riders.length > 0 || flashing;
+    // Marching soldiers walk at about 30 frames a second; riders and flashes get every frame.
+    const marching = s.seen.length > 0 || s.ships.length > 0 || !!s.me?.attacks.some((a) => a.tip >= 0);
+    const moving = s.riders.length > 0 || flashing || (marching && nowMs - this.lastAnim > 33);
     const key = `${cam.x},${cam.y},${cam.zoom},${W},${H},${this.dpr},${s.version},${this.hover},${this.lastPaint},${this.labels.length}`;
     if (!moving && key === this.overlayKey) return;
     this.overlayKey = key;
+    this.lastAnim = nowMs;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     if (this.glmap) {
       ctx.clearRect(0, 0, this.overlay.width, this.overlay.height);
@@ -491,7 +501,8 @@ export class Renderer {
     const tileS = (t: number) => toS(s.map.x(t) + 0.5, s.map.y(t) + 0.5);
 
     // Forests, hills, mountains and desert as atlas symbols, when zoomed in.
-    timed('terrain', () => this.marks.draw(ctx, cam, W, H, this.dpr, (t) => s.time[t] >= 0));
+    // Forests, hills and peaks show everywhere: the ground is known, only who holds it is hidden.
+    timed('terrain', () => this.marks.draw(ctx, cam, W, H, this.dpr, () => true));
 
     // Live sight: dashed rings around our capital and watchtowers. Zoomed out they would only be
     // clutter (the bright land already shows what we see), so they fade away.
@@ -591,18 +602,8 @@ export class Renderer {
       drawBadge(ctx, x, y, myColor, 'scouts', '');
     }
 
-    // Marches: a banner at the head of each column, with where it is heading.
-    if (s.me) for (const a of s.me.attacks) {
-      if (a.tip < 0) continue;
-      const [x, y] = tileS(a.tip);
-      const [fx, fy] = tileS(a.focus);
-      if (Math.hypot(fx - x, fy - y) > 14) drawArrow(ctx, x, y, fx, fy, 'rgba(255,238,200,0.75)');
-      drawBanner(ctx, x, y, myColor, a.unit, formatTroops(a.troops));
-    }
-    for (const a of s.seen) {
-      const [x, y] = tileS(a.tip);
-      drawBanner(ctx, x, y, s.players.get(a.attacker)?.color ?? '#888', a.unit, formatTroops(a.troops));
-    }
+    // Marches: little soldiers behind a banner at the head of each column, with where it is heading.
+    timed('armies', () => this.drawArmies(tileS, toS, W, H));
     // Our capital.
     if (s.me && s.me.capital >= 0) {
       const [x, y] = tileS(s.me.capital);
@@ -646,6 +647,107 @@ export class Renderer {
       ctx.arc(x, y, 12 + (1 - k) * 30, 0, Math.PI * 2);
       ctx.stroke();
     }
+  }
+
+  /**
+   * Our marches and the ones we can see: the head glides between the tiles the rules report, the
+   * squad faces where it walks, and the strength bar compares the troops left with the most it had.
+   */
+  private drawArmies(tileS: (t: number) => [number, number], toS: (x: number, y: number) => [number, number], W: number, H: number): void {
+    const s = this.s, ctx = this.ctx, map = s.map;
+    const now = performance.now();
+    const dt = Math.min(200, now - (this.lastFrame || now));
+    this.lastFrame = now;
+    const glide = 1 - Math.exp(-dt / 140);
+    const meCol = s.players.get(s.you)?.color ?? this.pal.human;
+    const troopsOf = (id: number): number | null => {
+      if (id === s.you) return s.me ? s.me.troops : null;
+      const k = s.intel.get(id);
+      return k ? k.troops : null;
+    };
+    type M = { key: string; tip: number; focus: number; attacker: number; target: number; troops: number; unit: UnitType };
+    const list: M[] = [];
+    if (s.me) for (const a of s.me.attacks) if (a.tip >= 0) list.push({ key: `${s.you}:${a.id}`, tip: a.tip, focus: a.focus, attacker: s.you, target: a.target, troops: a.troops, unit: a.unit });
+    for (const a of s.seen) list.push({ key: `${a.attacker}:${a.id}`, tip: a.tip, focus: -1, attacker: a.attacker, target: a.target, troops: a.troops, unit: a.unit });
+    const squads: { sq: Squad; arrow: [number, number, number, number] | null }[] = [];
+    for (const a of list) {
+      const tx = map.x(a.tip) + 0.5, ty = map.y(a.tip) + 0.5;
+      let m = this.marches.get(a.key);
+      if (!m) {
+        m = { x: tx, y: ty, dir: 1, max: a.troops, last: a.troops, burstAt: -1e9, seen: now };
+        this.marches.set(a.key, m);
+      }
+      m.seen = now;
+      // Jumps (a new head far away) are not walked across.
+      if (Math.hypot(tx - m.x, ty - m.y) > 12) { m.x = tx; m.y = ty; }
+      const ox = m.x;
+      m.x += (tx - m.x) * glide;
+      m.y += (ty - m.y) * glide;
+      if (a.focus >= 0) {
+        const fx = map.x(a.focus) - map.x(a.tip);
+        if (Math.abs(fx) > 1) m.dir = fx < 0 ? -1 : 1;
+      } else if (Math.abs(m.x - ox) > 0.002) m.dir = m.x < ox ? -1 : 1;
+      if (a.troops > m.max) m.max = a.troops;
+      // A sudden heavy loss on someone's land (armies meeting, a fort) flashes sparks.
+      if (a.target && a.troops < m.last * 0.7 && m.last - a.troops > 50) m.burstAt = now;
+      m.last = a.troops;
+      const [x, y] = toS(m.x, m.y);
+      if (x < -60 || y < -80 || x > W + 60 || y > H + 60) continue;
+      const col = s.players.get(a.attacker)?.color ?? '#888';
+      let fight: Squad['fight'] = null;
+      if (a.target) {
+        const foe = s.players.get(a.target);
+        const def = troopsOf(a.target);
+        fight = { foe: foe?.color ?? '#888', share: def === null ? null : a.troops / Math.max(1, a.troops + def) };
+      }
+      const age = now - m.burstAt;
+      let arrow: [number, number, number, number] | null = null;
+      if (a.attacker === s.you && a.focus >= 0) {
+        const [fx, fy] = tileS(a.focus);
+        if (Math.hypot(fx - x, fy - y) > 24) arrow = [x, y, fx, fy];
+      }
+      squads.push({
+        arrow,
+        sq: {
+          x, y, dir: m.dir, col: a.attacker === s.you ? meCol : col, unit: a.unit, troops: a.troops,
+          strength: a.troops / Math.max(1, m.max), fight, burst: age < BURST_MS ? age : -1,
+          seed: (a.key.length * 7 + parseInt(a.key.split(':')[1], 10) * 13) % 97,
+        },
+      });
+    }
+    // Ships: a dotted line from our own ships to the beach they will land on.
+    const ships: { x: number; y: number; dir: number; col: string; troops: number; seed: number }[] = [];
+    for (const sh of s.ships) {
+      const key = `ship:${sh.owner}:${sh.id}`;
+      let m = this.marches.get(key);
+      if (!m) { m = { x: sh.x, y: sh.y, dir: 1, max: sh.troops, last: sh.troops, burstAt: -1e9, seen: now }; this.marches.set(key, m); }
+      m.seen = now;
+      if (Math.hypot(sh.x - m.x, sh.y - m.y) > 12) { m.x = sh.x; m.y = sh.y; }
+      const ox = m.x;
+      m.x += (sh.x - m.x) * glide;
+      m.y += (sh.y - m.y) * glide;
+      if (Math.abs(m.x - ox) > 0.002) m.dir = m.x < ox ? -1 : 1;
+      const [x, y] = toS(m.x, m.y);
+      const mine = sh.owner === s.you;
+      if (mine && sh.landing !== undefined) {
+        const [lx, ly] = tileS(sh.landing);
+        ctx.save();
+        ctx.setLineDash([2, 5]);
+        ctx.lineWidth = 1.6;
+        ctx.strokeStyle = 'rgba(255,244,214,0.8)';
+        ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(lx, ly); ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.beginPath(); ctx.arc(lx, ly, 3.2, 0, Math.PI * 2); ctx.fillStyle = 'rgba(255,244,214,0.9)'; ctx.fill();
+        ctx.restore();
+      }
+      if (x < -60 || y < -60 || x > W + 60 || y > H + 60) continue;
+      ships.push({ x, y, dir: m.dir, col: mine ? meCol : s.players.get(sh.owner)?.color ?? '#888', troops: sh.troops, seed: sh.id % 13 });
+    }
+    for (const sh of ships) drawShip(ctx, sh, now);
+    for (const [k, m] of this.marches) if (now - m.seen > 3000) this.marches.delete(k);
+    for (const it of squads) if (it.arrow) drawArrow(ctx, it.arrow[0], it.arrow[1], it.arrow[2], it.arrow[3], 'rgba(255,238,200,0.75)');
+    squads.sort((a, b) => a.sq.y - b.sq.y);
+    for (const it of squads) drawSquad(ctx, it.sq, now);
   }
 
   /**
@@ -1106,32 +1208,6 @@ function drawBadge(ctx: CanvasRenderingContext2D, x: number, y: number, col: str
   drawUnitGlyph(ctx, unit, 8);
   if (text) pill(ctx, 0, 17, text, col);
   ctx.restore();
-}
-
-/** A flag on a pole at the head of a march, with the troops still marching. */
-function drawBanner(ctx: CanvasRenderingContext2D, x: number, y: number, col: string, unit: UnitType, text: string): void {
-  ctx.save();
-  ctx.translate(x, y);
-  ctx.strokeStyle = INK;
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.moveTo(0, 4); ctx.lineTo(0, -30);
-  ctx.stroke();
-  ctx.beginPath(); // swallow-tail flag
-  ctx.moveTo(0, -30); ctx.lineTo(24, -30); ctx.lineTo(19, -22); ctx.lineTo(24, -14); ctx.lineTo(0, -14);
-  ctx.closePath();
-  ctx.fillStyle = col;
-  ctx.fill();
-  ctx.lineWidth = 1.3;
-  ctx.stroke();
-  ctx.translate(9.5, -22);
-  ctx.beginPath();
-  ctx.arc(0, 0, 6.2, 0, Math.PI * 2);
-  ctx.fillStyle = TOKEN;
-  ctx.fill();
-  drawUnitGlyph(ctx, unit, 5.5);
-  ctx.restore();
-  pill(ctx, x, y + 13, text, col);
 }
 
 function pill(ctx: CanvasRenderingContext2D, x: number, y: number, text: string, col: string): void {

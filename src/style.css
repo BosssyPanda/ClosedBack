@@ -50,14 +50,16 @@ h1, h2 { font-family: var(--title-font); font-weight: 700; letter-spacing: 0.04e
   background: var(--panel);
   color: var(--text);
   border: 1px solid var(--gold-line);
-  border-radius: var(--radius);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  border-radius: 10px;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 236, 190, 0.12);
+  -webkit-backdrop-filter: blur(3px);
+  backdrop-filter: blur(3px);
 }
 .ico { display: inline-flex; width: 18px; height: 18px; flex: none; }
 .ico svg { width: 100%; height: 100%; }
 
 /* ---------------------------------------------------------------- HUD layout (after OpenFront: the map fills the screen, panels sit in its corners) */
-:root { --gap: 12px; --dock-h: 114px; --c-rate: #9cc47e; --c-enemy: #e5604f; }
+:root { --gap: 12px; --dock-h: 72px; --c-rate: #9cc47e; --c-enemy: #e5604f; }
 
 button {
   font: 500 15px var(--body-font);
@@ -97,6 +99,7 @@ button.on { border-color: var(--gold); color: var(--gold); }
 .barbtn:hover:not(:disabled) { background: rgba(255, 255, 255, 0.07); color: var(--text); border-color: transparent; }
 .barbtn.on { color: var(--gold); background: rgba(214, 178, 94, 0.12); border-color: transparent; }
 .barbtn.icon { width: 34px; justify-content: center; padding: 0; font: 700 16px var(--body-font); }
+.barbtn.off { color: var(--sub); opacity: 0.75; }
 .barbtn.era { gap: 7px; }
 .barbtn.era .sub { color: var(--gold); font-size: 13px; }
 .barbtn.era.busy .ico { color: var(--gold); }
@@ -106,7 +109,28 @@ button.on { border-color: var(--gold); color: var(--gold); }
 @media (max-width: 1600px) { #eraname { display: none; } }
 
 /* Top left: the leaderboard. */
-#board { top: var(--gap); left: var(--gap); width: 312px; padding: 8px 0 6px; }
+/* Left column: the realms, and the goals under them */
+#leftcol { position: fixed; top: var(--gap); left: var(--gap); width: 312px; display: flex; flex-direction: column; gap: 8px; pointer-events: none; }
+#leftcol > .panel { position: static; pointer-events: auto; }
+#goals { padding: 8px 12px 9px; }
+#goals .gh { font: 700 13px var(--title-font); letter-spacing: 0.12em; text-transform: uppercase; color: var(--gold); margin-bottom: 5px; }
+#goallist { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+#goallist li { display: flex; gap: 9px; align-items: flex-start; transition: opacity 0.4s; }
+#goallist .ck { flex: none; width: 17px; height: 17px; margin-top: 1px; border-radius: 50%; box-shadow: inset 0 0 0 1.6px var(--gold-line); color: #1d1914; display: flex; align-items: center; justify-content: center; }
+#goallist .ck svg { width: 13px; height: 13px; }
+#goallist li.done .ck { background: var(--c-rate); box-shadow: none; animation: goalpop 0.5s ease-out; }
+#goallist li.done .gt { opacity: 0.6; text-decoration: line-through; }
+#goallist .gt { display: flex; flex-direction: column; line-height: 1.15; }
+#goallist .gt b { font-size: 14.5px; font-weight: 700; }
+#goallist .gt small { font-size: 12.5px; color: var(--sub); }
+@keyframes goalpop { 0% { transform: scale(0.4); } 70% { transform: scale(1.25); } 100% { transform: scale(1); } }
+/* Alerts under the top-right cluster (after Hearts of Iron's): click one to do it */
+#alerts { position: fixed; top: calc(var(--gap) + 52px); right: var(--gap); display: flex; gap: 6px; z-index: 4; }
+#alerts .alert { min-height: 30px; padding: 0 11px 0 8px; gap: 6px; border-radius: 15px; background: var(--panel); border: 1px solid var(--gold-line); color: var(--text); font: 600 13.5px var(--body-font); box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3); animation: alertin 0.35s ease-out; }
+#alerts .alert:hover { background: var(--panel-2); border-color: var(--gold); }
+#alerts .alert .ico { width: 17px; height: 17px; color: var(--gold); }
+@keyframes alertin { from { opacity: 0; transform: translateY(-6px); } to { opacity: 1; transform: none; } }
+#board { width: 312px; padding: 8px 0 6px; }
 #board .bh { display: flex; align-items: center; gap: 8px; padding: 0 8px 0 12px; }
 #board .ttl { font: 700 13px var(--title-font); letter-spacing: 0.12em; text-transform: uppercase; color: var(--gold); }
 #board .win { margin-left: auto; font: 700 15px var(--body-font); font-variant-numeric: tabular-nums; color: var(--text); }
@@ -139,7 +163,7 @@ button.on { border-color: var(--gold); color: var(--gold); }
 
 /* Top centre: the realm and land under the cursor (instead of a tooltip that covers the target). */
 #hoverbar { top: var(--gap); left: 50%; transform: translateX(-50%); min-width: 300px; padding: 7px 14px 7px 12px; display: grid; grid-template-columns: auto 1fr auto; gap: 1px 10px; align-items: center; pointer-events: none; }
-#hoverbar .sw { grid-row: 1 / span 2; width: 14px; height: 30px; margin: 0; border-radius: 2px; }
+#hoverbar .sw { grid-row: 1 / span 2; width: 22px; height: 27px; margin: 0; clip-path: polygon(0 0, 100% 0, 100% 62%, 50% 100%, 0 62%); box-shadow: inset 0 0 0 2px rgba(0, 0, 0, 0.22), inset 0 3px 0 rgba(255, 255, 255, 0.25); display: flex; justify-content: center; padding-top: 2px; font: 700 14px var(--body-font); color: var(--text); }
 #hoverbar .who { font: 700 15px var(--title-font); letter-spacing: 0.05em; color: #f2ead6; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #hoverbar .who small { font: 500 13px var(--body-font); letter-spacing: 0; color: var(--sub); margin-left: 8px; }
 #hoverbar .nums { display: flex; gap: 12px; font-size: 14px; white-space: nowrap; justify-self: end; font-variant-numeric: tabular-nums; }
@@ -206,9 +230,9 @@ button.on { border-color: var(--gold); color: var(--gold); }
 
 /* Bottom centre: the dock. Row 1: army, gold, troop type, send share. Row 2: buildings. */
 #bottom { position: fixed; bottom: var(--gap); left: 50%; transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; gap: 8px; }
-#dock { position: static; padding: 6px 10px 6px; display: flex; flex-direction: column; gap: 5px; }
-.dockrow { display: flex; align-items: center; gap: 10px; }
-.dockrow .divider { width: 1px; align-self: stretch; background: var(--line); margin: 4px 0; }
+#dock { position: static; padding: 8px 14px; display: flex; flex-direction: column; gap: 5px; border-radius: 14px; }
+.dockrow { display: flex; align-items: center; gap: 9px; }
+.dockrow .divider { width: 1px; align-self: stretch; background: rgba(196, 160, 96, 0.35); margin: 6px 2px; }
 .res { display: flex; align-items: center; gap: 8px; position: relative; }
 .res > .ico { width: 24px; height: 24px; }
 .res.troops > .ico { color: var(--c-troops); }
@@ -217,33 +241,37 @@ button.on { border-color: var(--gold); color: var(--gold); }
 .res b { font-size: 21px; font-weight: 700; font-variant-numeric: tabular-nums; letter-spacing: 0.01em; }
 .res .of { font-size: 13px; color: var(--sub); font-variant-numeric: tabular-nums; }
 .res .rate { grid-column: 1 / -1; font-size: 12.5px; font-weight: 600; color: var(--c-rate); font-variant-numeric: tabular-nums; }
-.res.troops { min-width: 158px; }
+.res.troops { min-width: 128px; }
 .res.troops .bar { position: absolute; left: 32px; right: 0; bottom: -4px; width: auto; height: 3px; }
-.res.gold { min-width: 104px; }
+.res.gold { min-width: 92px; }
 .goldpop { position: absolute; left: 30px; top: -6px; font: 700 15px var(--body-font); color: #f2cf6a; text-shadow: 0 1px 3px rgba(0, 0, 0, 0.7); pointer-events: none; white-space: nowrap; animation: goldpop 1.8s ease-out forwards; }
 @keyframes goldpop { 0% { opacity: 0; transform: translateY(6px) scale(0.8); } 12% { opacity: 1; transform: translateY(-10px) scale(1.15); } 70% { opacity: 1; } 100% { opacity: 0; transform: translateY(-34px); } }
 #units { display: flex; gap: 2px; }
-#units button { flex-direction: column; gap: 1px; width: 54px; min-height: 46px; padding: 3px 2px 2px; background: transparent; border-color: transparent; color: var(--sub); position: relative; }
-#units button .ico { width: 20px; height: 20px; }
-#units button .nm { font-size: 12px; line-height: 1.1; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#units button kbd, #builds button kbd { position: absolute; top: 2px; right: 4px; font: 600 10px var(--body-font); color: var(--sub); opacity: 0.65; }
+/* Look C: troop types as icons only (the name is in the tooltip and the hover note) */
+#units button { width: 40px; min-height: 40px; padding: 0; justify-content: center; background: transparent; border-color: transparent; color: #d8c9a6; position: relative; border-radius: 9px; }
+#units button .ico { width: 22px; height: 22px; }
+#units button .nm { display: none; }
+#units button kbd, #builds button kbd { position: absolute; top: 1px; right: 3px; font: 600 9.5px var(--body-font); color: var(--sub); opacity: 0.6; }
 #units button:hover:not(:disabled) { background: rgba(255, 255, 255, 0.06); color: var(--text); border-color: transparent; }
-#units button.on { color: var(--gold); border-color: var(--gold-line); background: rgba(214, 178, 94, 0.13); }
+#units button.on { color: #f3d48a; border-color: var(--gold); background: rgba(224, 184, 96, 0.18); }
 #units button.locked { opacity: 0.4; }
-.send { display: flex; align-items: center; gap: 10px; }
-.send .lbl { font: 700 12px var(--title-font); letter-spacing: 0.1em; text-transform: uppercase; color: var(--gold); }
-#ratio { width: 170px; height: 26px; accent-color: var(--c-troops); cursor: pointer; }
-.sendval { display: grid; line-height: 1.15; min-width: 74px; }
-.sendval b { font-size: 19px; font-variant-numeric: tabular-nums; }
-.sendval span { font-size: 12.5px; color: var(--sub); font-variant-numeric: tabular-nums; }
-.dockrow.builds { border-top: 1px solid var(--line); padding-top: 5px; gap: 4px; }
-#builds button { flex: 1; min-width: 0; min-height: 40px; padding: 3px 22px 3px 8px; display: grid; grid-template-columns: auto 1fr; grid-template-rows: auto auto; column-gap: 7px; align-items: center; text-align: left; position: relative; background: rgba(255, 255, 255, 0.03); }
-#builds button .ico { grid-row: 1 / span 2; width: 20px; height: 20px; color: var(--gold); }
-#builds button .nm { font-size: 13.5px; font-weight: 700; line-height: 1.1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-#builds button .pr { font-size: 12px; color: var(--c-gold); font-variant-numeric: tabular-nums; line-height: 1.1; }
+/* Send: the label and the numbers on one line, the slider under them (keeps the dock one row) */
+.send { display: grid; grid-template-columns: auto 1fr; align-items: baseline; column-gap: 8px; width: 152px; }
+.send .lbl { font: 700 11px var(--title-font); letter-spacing: 0.1em; text-transform: uppercase; color: var(--gold); }
+#ratio { grid-row: 2; grid-column: 1 / -1; width: 100%; height: 20px; margin: 0; accent-color: var(--gold); cursor: pointer; }
+.sendval { grid-row: 1; grid-column: 2; display: flex; justify-content: flex-end; align-items: baseline; gap: 5px; line-height: 1.1; }
+.sendval b { font-size: 17px; font-variant-numeric: tabular-nums; }
+.sendval span { font-size: 12px; color: var(--sub); font-variant-numeric: tabular-nums; white-space: nowrap; }
+/* Look C: buildings as an icon with its price under it (the name is in the tooltip) */
+#builds { display: flex; gap: 3px; }
+#builds button { width: 46px; min-height: 46px; padding: 4px 2px 3px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; position: relative; background: transparent; border-color: transparent; border-radius: 9px; }
+#builds button:hover:not(:disabled) { background: rgba(255, 255, 255, 0.06); }
+#builds button .ico { width: 22px; height: 22px; color: var(--gold); }
+#builds button .nm { display: none; }
+#builds button .pr { font-size: 11px; color: var(--c-gold); font-variant-numeric: tabular-nums; line-height: 1; white-space: nowrap; }
 #builds button.dear .pr { color: #e0806f; }
 #builds button.dear { opacity: 0.5; }
-#builds button .ct { position: absolute; right: 5px; bottom: 3px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; background: rgba(255, 255, 255, 0.12); font: 700 11px/16px var(--body-font); text-align: center; color: var(--text); }
+#builds button .ct { position: absolute; left: 3px; top: 2px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; background: rgba(255, 255, 255, 0.12); font: 700 11px/16px var(--body-font); text-align: center; color: var(--text); }
 #builds button .ct:empty { display: none; }
 #builds button.on { border-color: var(--c-rate); background: rgba(156, 196, 126, 0.16); }
 #builds button.on .ico { color: var(--c-rate); }
@@ -264,7 +292,7 @@ canvas#map.placing { cursor: crosshair; }
 @keyframes chipin { from { transform: translateY(6px); opacity: 0; } to { transform: none; opacity: 1; } }
 
 #minibox { left: var(--gap); bottom: var(--gap); padding: 4px; line-height: 0; }
-#minimap { width: 232px; height: 185px; display: block; cursor: pointer; border-radius: 2px; }
+#minimap { width: 212px; height: 169px; display: block; cursor: pointer; border-radius: 7px; }
 /* Narrower windows: the dock would cover the minimap, so it sits above the dock's top edge. */
 @media (max-width: 1439px) { #minibox { bottom: calc(var(--dock-h) + 2 * var(--gap)); } }
 
