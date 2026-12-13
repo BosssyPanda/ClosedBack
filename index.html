@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>ClosedBack</title>
+  <meta name="claude:search" content="A browser strategy game on a historical atlas map: the world or a region (Mediterranean, Middle East, Southeast Asia, Europe). You found a capital, march infantry, archers, cavalry, siege and scouts, build cities, towers and garrisons, research the medieval era, and conquer land against AI empires led by famous generals, while news of attacks on your land arrives late by rider." />
+  <link rel="stylesheet" href="/src/style.css" />
+</head>
+<body>
+  <canvas id="map"></canvas>
+  <canvas id="overlay"></canvas>
+
+  <header id="topbar" hidden>
+    <div class="brand">ClosedBack</div>
+    <div class="stat troops" title="Troops you have now, out of the most your land can feed. Always live.">
+      <span class="ico" data-ico="troops"></span><b id="troops">0</b><span class="sub" id="troopcap"></span>
+      <span class="bar"><span id="troopbar"></span></span>
+    </div>
+    <div class="stat gold" title="Gold for buildings. Always live.">
+      <span class="ico" data-ico="gold"></span><b id="gold">0</b><span class="sub" id="goldrate"></span>
+    </div>
+    <div class="stat land" title="Share of the map you hold, as far as your news tells you. 80% wins.">
+      <span class="ico" data-ico="land"></span><b id="land">0%</b><span class="sub">of 80% to win</span>
+    </div>
+    <button id="erabtn" class="barbtn era" title="Spend gold on research: upgrades, and the medieval era"><span class="ico" data-ico="research"></span><span id="eraname">Ancient era</span><span class="sub" id="eraprog"></span></button>
+    <div class="spacer"></div>
+    <div class="stat clock" title="Match time"><span class="ico" data-ico="clock"></span><b id="clock">0:00</b></div>
+    <button id="newslog" class="barbtn" title="Every report so far"><span class="ico" data-ico="scroll"></span>News log</button>
+    <button id="pause" class="barbtn"><span class="ico" data-ico="pause"></span><span id="pauselbl">Pause</span></button>
+  </header>
+
+  <div id="cards" hidden></div>
+
+  <aside id="research" class="panel" hidden>
+    <h2>Research</h2>
+    <p class="hint">Scholars work on one thing at a time. Pay the gold, then wait.</p>
+    <div id="researchlist"></div>
+  </aside>
+
+  <aside id="log" class="panel" hidden>
+    <h2>News log</h2>
+    <ol id="reports"></ol>
+  </aside>
+
+  <div id="bottom" hidden>
+    <ul id="marches"></ul>
+    <div id="controls" class="panel">
+      <div id="units" role="radiogroup" aria-label="Troop type"></div>
+      <span class="divider"></span>
+      <label for="ratio" class="lbl">Send</label>
+      <input id="ratio" type="range" min="1" max="100" step="1" value="50" title="How much of your army each march takes. Keys 1 to 9 and 0." />
+      <b id="ratioval">50%</b>
+      <span class="sub" id="ratiotroops"></span>
+    </div>
+  </div>
+
+  <div id="minibox" class="panel" hidden>
+    <canvas id="minimap"></canvas>
+  </div>
+
+  <div id="legend" class="panel" hidden>
+    <div><span class="sw live"></span>Bright: you see it live</div>
+    <div><span class="sw stale"></span>Pale: old news</div>
+    <div><span class="sw unknown"></span>Mist: never seen</div>
+    <div><span class="sw edge"></span>Gold edge: your realm</div>
+    <div><span class="sw flag"></span>Flag: head of a march</div>
+  </div>
+
+  <div id="banner" hidden></div>
+  <div id="menu" class="panel" hidden></div>
+  <div id="tip" hidden></div>
+
+  <div id="start" class="overlay">
+    <div class="card">
+      <div class="kicker">ClosedBack</div>
+      <h1>News travels by horse</h1>
+      <p class="lead">Grow your realm across the ancient world. You see your own marches as they happen, but you hear late what others do to you.</p>
+      <ul class="how">
+        <li><span class="ico" data-ico="star"></span>Click open land to found your capital.</li>
+        <li><span class="ico" data-ico="sword"></span>Click any land to march on it or build there. Pick a troop type and how many go at the bottom.</li>
+        <li><span class="ico" data-ico="research"></span>Spend gold on buildings and research to reach the medieval era.</li>
+        <li><span class="ico" data-ico="rider"></span>Riders bring news from lands you cannot see. Watchtowers see live.</li>
+        <li><span class="ico" data-ico="land"></span>Hold 80% of the land to win.</li>
+      </ul>
+      <div id="mappick"></div>
+      <button id="go" disabled>Drawing the map…</button>
+      <p class="small">Test build for desktop browsers. Drag to move the map, scroll to zoom.</p>
+    </div>
+  </div>
+
+  <div id="end" class="overlay" hidden>
+    <div class="card">
+      <div class="kicker">ClosedBack</div>
+      <h1 id="endtitle"></h1>
+      <p class="lead" id="endtext"></p>
+      <div class="row">
+        <button id="keep" hidden>Keep playing</button>
+        <button id="again">New match</button>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>

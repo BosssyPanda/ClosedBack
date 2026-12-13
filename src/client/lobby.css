@@ -1,0 +1,47 @@
+/* Multiplayer lobby, notices and the "realm has fallen" card. Uses the colours in palette.ts. */
+.card > button.friends {
+  margin-left: 10px; background: var(--btn); color: var(--btn-text); border-color: var(--gold-line); box-shadow: none;
+}
+.card > button.friends:hover:not(:disabled) { background: var(--btn-hover); }
+.lobbycard { width: 520px; }
+.lobbycard .field { display: flex; flex-direction: column; gap: 5px; margin: 0 0 14px; }
+.lobbycard .field > span, .lobbycard .or { font: 600 12px var(--title-font); letter-spacing: 0.14em; text-transform: uppercase; color: var(--gold); }
+.lobbycard input, .lobbycard select {
+  font: 500 17px var(--body-font); color: var(--text); background: rgba(0, 0, 0, 0.25); border: 1px solid var(--line);
+  border-radius: var(--radius); padding: 8px 10px; user-select: text;
+}
+.lobbycard input:focus, .lobbycard select:focus { border-color: var(--gold-line); outline: none; }
+.lobbycard select:disabled { opacity: 0.7; }
+.lobbycard button.primary {
+  font: 700 15px var(--title-font); letter-spacing: 0.08em; text-transform: uppercase;
+  padding: 11px 26px; background: linear-gradient(#e2c06d, #c49d45); color: #1d1608; border: 1px solid #f0d692;
+}
+.lobbycard .or { margin: 18px 0 8px; color: var(--sub); }
+.lobbycard .joinrow { display: flex; gap: 8px; }
+.lobbycard .codein { width: 130px; font: 700 20px var(--title-font); letter-spacing: 0.25em; text-transform: uppercase; text-align: center; }
+.lobbycard .neterr { min-height: 20px; margin: 10px 0 0; color: var(--c-troops); font-size: 15px; }
+.lobbycard .linkbtn, .lobbycard .row .linkbtn {
+  font: 500 15px var(--body-font); letter-spacing: 0; text-transform: none; box-shadow: none;
+  background: transparent; border-color: transparent; color: var(--sub); padding: 8px 12px;
+}
+.lobbycard .linkbtn:hover:not(:disabled), .lobbycard .row .linkbtn:hover { background: transparent; color: var(--text); border-color: transparent; }
+.lobbycard .codebox { display: flex; align-items: center; gap: 16px; }
+.lobbycard .code { font: 700 44px var(--title-font); letter-spacing: 0.22em; color: #f4ecd8; user-select: all; }
+.lobbycard .seats { list-style: none; margin: 14px 0; padding: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.lobbycard .seats li { display: flex; align-items: center; gap: 8px; padding: 6px 9px; border: 1px solid var(--line); border-radius: var(--radius); background: rgba(255, 255, 255, 0.03); }
+.lobbycard .seats li.empty { color: var(--sub); border-style: dashed; }
+.lobbycard .seats .sw { width: 14px; height: 14px; border-radius: 3px; flex: none; background: rgba(255, 255, 255, 0.12); }
+.lobbycard .tag { font-size: 12px; color: var(--sub); border: 1px solid var(--line); border-radius: 3px; padding: 0 5px; }
+.lobbycard .tag.gold { color: var(--gold); border-color: var(--gold-line); }
+.lobbycard .tag.off { color: var(--c-troops); }
+.lobbycard .settings { display: grid; grid-template-columns: 1fr 1fr; gap: 0 12px; }
+.lobbycard .check { grid-column: 1 / -1; display: flex; align-items: center; gap: 8px; margin-bottom: 14px; color: var(--text); }
+.lobbycard .check input { width: 18px; height: 18px; accent-color: var(--gold); }
+.lobbycard .wait { color: var(--gold); }
+.lobbycard .row { align-items: center; }
+#netnote {
+  position: fixed; top: calc(var(--bar-h, 48px) + 64px); left: 50%; transform: translateX(-50%);
+  background: var(--banner); color: var(--banner-text); border: 1px solid var(--gold-line); border-radius: var(--radius);
+  padding: 7px 16px; font-size: 15px; pointer-events: none; z-index: 20; box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
+}
+#fallen .row button { font: 700 15px var(--title-font); letter-spacing: 0.08em; text-transform: uppercase; padding: 11px 26px; }
