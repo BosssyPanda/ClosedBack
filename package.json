@@ -8,12 +8,19 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "test": "vitest run",
-    "map": "node scripts/build-map.mjs"
+    "map": "node scripts/build-map.mjs",
+    "build:server": "vite build --ssr server/index.ts --outDir dist-server --emptyOutDir",
+    "server": "npm run build:server && node dist-server/index.js",
+    "start": "node dist-server/index.js"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
+    "@types/ws": "^8.18.2",
     "typescript": "^7.0.2",
     "vite": "^8.4.2",
     "vitest": "^5.1.2"
+  },
+  "dependencies": {
+    "ws": "^8.23.2"
   }
 }
