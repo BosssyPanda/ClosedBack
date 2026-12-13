@@ -32,6 +32,8 @@ export interface Player {
   toast?: string;
   /** Tribes: set when there was no empty land left next to them. */
   noWild?: boolean;
+  /** Humans: the basic AI gives this realm's orders (its player is offline). */
+  aiControl?: boolean;
 }
 
 export interface Attack {
@@ -63,6 +65,12 @@ export interface GameOptions {
   seed: number;
   /** Include a human player (id 1). They pick a start with a spawn intent. */
   human: boolean;
+  /** Multiplayer: several humans (ids 1..n in this order). Overrides `human`. */
+  humans?: { name: string; color: string }[];
+  /** How many AI countries take part (the first N of the list). Default: all. */
+  aiCountries?: number;
+  /** Multiplayer: everyone learns where each human starts, as with the great powers. */
+  publicStarts?: boolean;
   /** Limit the number of tribes (default: all). */
   tribes?: number;
 }
@@ -85,6 +93,7 @@ export class Game {
   riders: Rider[] = [];
   readonly knowledge = new Map<number, Knowledge>();
   readonly humanId: number;
+  readonly humanIds: number[] = [];
   result: GameResult | null = null;
   private changes: number[] = []; // tile, old owner, new owner
   private reportSeq = 1;
@@ -101,8 +110,10 @@ export class Game {
     this.cellsX = Math.ceil(map.width / NEWS_CELL);
     this.players.push(null as unknown as Player); // ids start at 1; 0 means nobody
 
-    this.humanId = opts.human ? this.addPlayer('Your realm', HUMAN_COLOR, 'human') : -1;
-    for (const c of COUNTRIES) {
+    const humans = opts.humans ?? (opts.human ? [{ name: 'Your realm', color: HUMAN_COLOR }] : []);
+    for (const h of humans) this.humanIds.push(this.addPlayer(h.name, h.color, 'human'));
+    this.humanId = this.humanIds.length ? this.humanIds[0] : -1;
+    for (const c of COUNTRIES.slice(0, opts.aiCountries ?? COUNTRIES.length)) {
       const id = this.addPlayer(c.name, c.color, 'country');
       this.players[id].home = tileAtLatLon(map, c.lat, c.lon);
     }
@@ -123,7 +134,7 @@ export class Game {
         });
       }
     }
-    if (!opts.human) this.startPlaying();
+    if (!this.humanIds.length) this.startPlaying();
   }
 
   private addPlayer(name: string, color: string, kind: PlayerKind): number {
@@ -147,7 +158,7 @@ export class Game {
     if (id === forPlayer) return 'we';
     const p = this.players[id];
     if (p.kind === 'tribe') return 'the ' + p.name;
-    if (p.kind === 'human') return 'Your realm';
+    if (p.kind === 'human') return p.name;
     return p.name;
   }
 
@@ -209,10 +220,52 @@ export class Game {
         p.toast = `Too close to ${c.name}. Pick a spot farther away.`;
         return;
       }
+      // Other players' starts are only checked when starts are public, so this can't give away a hidden realm.
+      if (c && c !== p && c.kind === 'human' && c.spawned && this.opts.publicStarts && this.map.dist(c.capital, tile) < MIN_SPAWN_GAP) {
+        p.toast = `Too close to ${c.name}. Pick a spot farther away.`;
+        return;
+      }
     }
+    this.foundCapital(p, tile, 'Your capital is founded. Riders will bring news from lands you cannot see.');
+    if (this.humanIds.every((id) => this.players[id].spawned)) this.startPlaying();
+  }
+
+  private foundCapital(p: Player, tile: number, text: string): void {
     this.spawnAt(p, tile, SPAWN_RADIUS);
+    if (this.opts.publicStarts) {
+      for (const k of this.knowledge.values()) {
+        this.map.forRadius(tile, SPAWN_RADIUS + 1, (t) => {
+          k.set(t, this.owner[t], 0);
+          k.setBuilding(t, this.buildings.get(t));
+        });
+      }
+    }
+    this.report(p.id, 'info', text, tile, 0);
+  }
+
+  /** Multiplayer: the time to pick a start is up. Anyone who hasn't picked gets a random open spot. */
+  finishSpawn(): void {
+    if (this.phase !== 'spawn') return;
+    for (const id of this.humanIds) {
+      const p = this.players[id];
+      if (p.spawned) continue;
+      const tile = this.randomStart();
+      if (tile < 0) { p.alive = false; continue; }
+      this.foundCapital(p, tile, `Time ran out, so your capital was founded near ${this.map.nearestTown(tile)}.`);
+    }
     this.startPlaying();
-    this.report(p.id, 'info', 'Your capital is founded. Riders will bring news from lands you cannot see.', tile, 0);
+  }
+
+  private randomStart(): number {
+    for (let gap = MIN_SPAWN_GAP; gap >= 0; gap -= 5) {
+      for (let i = 0; i < 4000; i++) {
+        const t = this.rng.int(this.map.size);
+        if (!this.map.isLand(t) || this.owner[t] !== 0) continue;
+        const crowded = this.players.some((q) => q && q.kind !== 'tribe' && q.spawned && q.capital >= 0 && this.map.dist(q.capital, t) < gap);
+        if (!crowded) return t;
+      }
+    }
+    return -1;
   }
 
   startAttack(attackerId: number, tile: number, ratio: number): void {
@@ -291,8 +344,9 @@ export class Game {
     this.flushChanges();
     this.news();
     for (const p of this.players) {
-      if (!p || !p.alive || p.kind === 'human') continue;
-      if (p.kind === 'country' && (this.tick + p.id * 3) % 20 === 0) thinkCountry(this, p, this.knowledge.get(p.id)!);
+      if (!p || !p.alive) continue;
+      const ai = p.kind === 'country' || (p.kind === 'human' && p.aiControl);
+      if (ai && (this.tick + p.id * 3) % 20 === 0) thinkCountry(this, p, this.knowledge.get(p.id)!);
       if (p.kind === 'tribe' && (this.tick + p.id * 7) % 25 === 0) thinkTribe(this, p);
     }
     this.checkEnd();
@@ -582,7 +636,7 @@ export class Game {
         return;
       }
     }
-    if (this.humanId > 0 && !this.players[this.humanId].alive) {
+    if (this.humanIds.length && this.humanIds.every((id) => !this.players[id].alive)) {
       let best = 0, bestTiles = -1;
       for (const p of this.players) if (p && p.alive && p.tiles > bestTiles) { best = p.id; bestTiles = p.tiles; }
       this.result = { winner: best, keepPlaying: false };
@@ -590,8 +644,8 @@ export class Game {
     }
   }
 
-  keepPlaying(): void {
-    if (this.result && this.result.winner === this.humanId) {
+  keepPlaying(playerId = this.humanId): void {
+    if (this.result && this.result.winner === playerId && this.humanIds.includes(playerId)) {
       this.result.keepPlaying = true;
       this.phase = 'playing';
     }

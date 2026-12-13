@@ -2,6 +2,7 @@ import { CUT_OFF, GameMap } from './game/map';
 import type { Report, ServerMessage } from './game/protocol';
 import { EUROPE } from './map';
 import { connectSolo, Connection } from './client/connection';
+import { initLobby } from './client/lobby';
 import { Renderer } from './client/renderer';
 import { ClientState, formatAge, formatNumber } from './client/state';
 import { ICONS } from './client/icons';
@@ -76,14 +77,21 @@ async function boot(): Promise<void> {
 
 async function start(): Promise<void> {
   $<HTMLButtonElement>('go').disabled = true;
-  conn = await connectSolo();
-  conn.onMessage(onMessage);
+  const solo = await connectSolo();
+  beginMatch(solo, 'europe');
   // #fast in the address runs the clock faster, for testing.
-  conn.send({ type: 'start', seed: Math.floor(Math.random() * 1e9), speed: location.hash === '#fast' ? 5 : 1 });
+  solo.send({ type: 'start', seed: Math.floor(Math.random() * 1e9), speed: location.hash === '#fast' ? 5 : 1 });
+}
+
+/** Shows the match screen, fed by a connection: the solo worker or the multiplayer server. */
+function beginMatch(c: Connection, _mapId: string): void {
+  conn = c;
+  conn.onMessage(onMessage);
   $('start').hidden = true;
   for (const id of ['topbar', 'cards', 'bottom', 'minibox', 'legend']) $(id).hidden = false;
   showBanner('Click open land to found your capital. Stay clear of Rome, Macedon and Britannia.', 0, true);
 }
+initLobby(beginMatch);
 
 function onMessage(msg: ServerMessage): void {
   if (msg.type === 'init') { state.init(msg); return; }
