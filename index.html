@@ -3,12 +3,13 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>ClosedBack news prototype</title>
+  <title>ClosedBack</title>
   <meta name="claude:search" content="A browser strategy game prototype on a historical atlas map of ancient Europe: soft country colours on a dark sea, curved country names, hill shading and mist over unseen land. You grow your realm against tribes and AI countries, but news of enemy attacks on your land arrives late, carried by riders, unless a watchtower sees it." />
   <link rel="stylesheet" href="/src/style.css" />
 </head>
 <body>
   <canvas id="map"></canvas>
+  <canvas id="overlay"></canvas>
 
   <header id="topbar" hidden>
     <div class="brand">ClosedBack</div>
@@ -22,6 +23,7 @@
     <div class="stat land" title="Share of the map you hold, as far as your news tells you. 80% wins.">
       <span class="ico" data-ico="land"></span><b id="land">0%</b><span class="sub">of 80% to win</span>
     </div>
+    <button id="erabtn" class="barbtn era" title="Spend gold on research: upgrades, and the medieval era"><span class="ico" data-ico="research"></span><span id="eraname">Ancient era</span><span class="sub" id="eraprog"></span></button>
     <div class="spacer"></div>
     <div class="stat clock" title="Match time"><span class="ico" data-ico="clock"></span><b id="clock">0:00</b></div>
     <button id="newslog" class="barbtn" title="Every report so far"><span class="ico" data-ico="scroll"></span>News log</button>
@@ -29,6 +31,12 @@
   </header>
 
   <div id="cards" hidden></div>
+
+  <aside id="research" class="panel" hidden>
+    <h2>Research</h2>
+    <p class="hint">Scholars work on one thing at a time. Pay the gold, then wait.</p>
+    <div id="researchlist"></div>
+  </aside>
 
   <aside id="log" class="panel" hidden>
     <h2>News log</h2>
@@ -38,7 +46,8 @@
   <div id="bottom" hidden>
     <ul id="marches"></ul>
     <div id="controls" class="panel">
-      <span class="ico" data-ico="sword"></span>
+      <div id="units" role="radiogroup" aria-label="Troop type"></div>
+      <span class="divider"></span>
       <label for="ratio" class="lbl">Send</label>
       <input id="ratio" type="range" min="1" max="100" step="1" value="50" title="How much of your army each march takes. Keys 1 to 9 and 0." />
       <b id="ratioval">50%</b>
@@ -55,6 +64,7 @@
     <div><span class="sw stale"></span>Pale: old news</div>
     <div><span class="sw unknown"></span>Mist: never seen</div>
     <div><span class="sw edge"></span>Gold edge: your realm</div>
+    <div><span class="sw flag"></span>Flag: head of a march</div>
   </div>
 
   <div id="banner" hidden></div>
@@ -63,17 +73,19 @@
 
   <div id="start" class="overlay">
     <div class="card">
-      <div class="kicker">ClosedBack · news prototype</div>
+      <div class="kicker">ClosedBack</div>
       <h1>News travels by horse</h1>
-      <p class="lead">Grow your realm across ancient Europe. You see your own marches as they happen, but you hear late what others do to you.</p>
+      <p class="lead">Grow your realm across the ancient world. You see your own marches as they happen, but you hear late what others do to you.</p>
       <ul class="how">
         <li><span class="ico" data-ico="star"></span>Click open land to found your capital.</li>
-        <li><span class="ico" data-ico="sword"></span>Click any land to march on it or build there. The slider sets how many troops go.</li>
+        <li><span class="ico" data-ico="sword"></span>Click any land to march on it or build there. Pick a troop type and how many go at the bottom.</li>
+        <li><span class="ico" data-ico="research"></span>Spend gold on buildings and research to reach the medieval era.</li>
         <li><span class="ico" data-ico="rider"></span>Riders bring news from lands you cannot see. Watchtowers see live.</li>
         <li><span class="ico" data-ico="land"></span>Hold 80% of the land to win.</li>
       </ul>
+      <div id="mappick"></div>
       <button id="go" disabled>Drawing the map…</button>
-      <p class="small">Milestone 1 test build for desktop browsers. Drag to move the map, scroll to zoom.</p>
+      <p class="small">Test build for desktop browsers. Drag to move the map, scroll to zoom.</p>
     </div>
   </div>
 

@@ -103,7 +103,7 @@ export class Bot {
     if (s.phase !== 'playing' || tick % 15 !== 0) return;
     const own = [...s.own];
     if (!own.length) return;
-    if (me.gold >= me.towerCost && this.rng.next() < 0.25) {
+    if (me.gold >= me.costs.tower && this.rng.next() < 0.25) {
       await this.send({ type: 'build', tile: this.rng.pick(own), building: 'tower' });
       return;
     }
@@ -131,7 +131,8 @@ export class Referee {
   private delivered = new Map<number, Rider[]>();
   private ridersBefore: Rider[] = [];
   private starts: number[] = [];
-  counts = { live: 0, march: 0, rider: 0, start: 0, tiles: 0, humanVsHuman: 0 };
+  private startOf = new Map<number, number>();
+  counts = { live: 0, march: 0, rider: 0, start: 0, tiles: 0, humanVsHuman: 0, seen: 0 };
 
   constructor(readonly g: Game, readonly players: number[]) {
     this.truth = new TruthLog(g);
@@ -163,8 +164,12 @@ export class Referee {
       this.delivered.get(r.owner)!.push(r);
     }
     this.ridersBefore = [...g.riders];
-    this.starts = g.players.filter((p) => p && p.kind !== 'tribe' && p.spawned).map((p) => (p.home >= 0 ? p.home : p.capital));
-    for (const p of g.players) if (p && p.kind === 'human' && p.spawned && !this.starts.includes(p.capital)) this.starts.push(p.capital);
+    // Starts are public and fixed: a capital that later falls or moves doesn't change where it began.
+    for (const p of g.players) {
+      if (!p || p.kind === 'tribe' || !p.spawned) continue;
+      const at = p.home >= 0 ? p.home : p.capital;
+      if (at >= 0 && !this.starts.includes(at) && !this.startOf.has(p.id)) { this.starts.push(at); this.startOf.set(p.id, at); }
+    }
   }
 
   private liveAt(id: number, tick: number): Uint8Array<ArrayBufferLike> {
@@ -204,6 +209,21 @@ export class Referee {
     const myAttacks = new Set(g.attacksBy(id).map((a) => a.id));
     for (const a of v.me.attacks) expect(myAttacks.has(a.id), `player ${id} was shown someone else's march`).toBe(true);
     expect(v.me.troops).toBe(Math.floor(g.players[id].troops));
+    // Scouts and archer posts shown are this player's own.
+    const myScouts = new Set(g.scoutsOf(id).map((x) => x.id));
+    for (const x of v.me.scouts) expect(myScouts.has(x.id), `player ${id} was shown someone else's scout`).toBe(true);
+    const myPosts = new Set(g.postsOf(id).map((x) => x.id));
+    for (const x of v.me.posts) expect(myPosts.has(x.id), `player ${id} was shown someone else's post`).toBe(true);
+    // Enemy marches may only be shown while their head is inside our live sight right now.
+    const live = this.liveAt(id, now);
+    for (const a of v.seen) {
+      this.counts.seen++;
+      expect(a.attacker, `player ${id} was shown its own march as an enemy one`).not.toBe(id);
+      expect(live[a.tip], `player ${id} saw a march at ${a.tip} outside its sight`).toBe(1);
+      const real = g.attacks.find((x) => x.id === a.id);
+      expect(real?.attacker, `player ${id} was shown a march that does not exist`).toBe(a.attacker);
+      expect(real?.tip, `player ${id} was shown a march in the wrong place`).toBe(a.tip);
+    }
     screen.apply(v);
     // Buildings: they must exist, and match what the screen believes about their tile.
     if (v.buildings) {
@@ -226,6 +246,8 @@ const TEXT_FIELDS: Record<string, string[]> = {
   left: ['type'],
 };
 
+const PUBLIC_PLAYER_FIELDS = ['id', 'name', 'color', 'kind', 'general', 'tactic'];
+
 export function checkText(msg: ServerNetMessage, ownToken: string, ownPlayerId: number): void {
   const allowed = TEXT_FIELDS[msg.type];
   expect(allowed, `unknown message type ${msg.type}`).toBeDefined();
@@ -235,7 +257,8 @@ export function checkText(msg: ServerNetMessage, ownToken: string, ownPlayerId: 
   if (msg.type === 'match') {
     expect(msg.init.you).toBe(ownPlayerId);
     expect(Object.keys(msg.init).sort()).toEqual(['playable', 'players', 'type', 'you']);
-    for (const p of msg.init.players) expect(Object.keys(p).sort()).toEqual(['color', 'id', 'kind', 'name']);
+    // Player cards are public: who they are, never where they are or how strong.
+    for (const p of msg.init.players) for (const k of Object.keys(p)) expect(PUBLIC_PLAYER_FIELDS).toContain(k);
   }
 }
 
@@ -244,6 +267,8 @@ export async function makeMatch(lobby: Lobby, names: string[], settings?: Record
   const clients = names.map((n) => new FakeClient(lobby, n));
   await clients[0].send({ type: 'create', name: names[0] });
   const code = clients[0].code;
+  // The tests place players by latitude and longitude on the Europe test map.
+  await clients[0].send({ type: 'settings', settings: { map: 'europe' } });
   if (settings && typeof settings.maxPlayers === 'number') await clients[0].send({ type: 'settings', settings: { maxPlayers: Math.max(settings.maxPlayers, names.length) } });
   for (const c of clients.slice(1)) await c.send({ type: 'join', code, name: c.label });
   if (settings) await clients[0].send({ type: 'settings', settings });

@@ -5,11 +5,14 @@ import type { ClientMessage } from './game/protocol';
 import { Session } from './game/session';
 import { EUROPE } from './map';
 import { serve } from './host';
+import { withMapLoading } from './map/session-maps';
 
 declare const self: DedicatedWorkerGlobalScope;
 
-serve(new Session(EUROPE), TICK_MS, (msg, transfer) => self.postMessage(msg, transfer), (fn) => {
-  self.onmessage = (e: MessageEvent<ClientMessage>) => fn(e.data);
+const session = new Session(EUROPE);
+serve(session, TICK_MS, (msg, transfer) => self.postMessage(msg, transfer), (fn) => {
+  const handle = withMapLoading(session, fn);
+  self.onmessage = (e: MessageEvent<ClientMessage>) => handle(e.data);
 });
 
 self.postMessage({ type: 'ready' });

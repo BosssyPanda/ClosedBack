@@ -1,236 +1,514 @@
-// Builds the Europe test map from Natural Earth data (public domain).
-// Usage: node scripts/build-map.mjs <dir with ne_50m_land.geojson and ne_50m_lakes.geojson>
-// Output: src/map/europe.json (committed, so the game never needs the network).
+// Builds the game maps from real geography.
+//
+// Usage: node scripts/build-map.mjs <natural earth folder> <raster folder> [map id ...]
+//   natural earth folder: ne_50m_land/lakes.geojson (and ne_10m_* for maps that ask for 10m)
+//   raster folder: output of scripts/prep-rasters.py (world heights and Blue Marble colours)
+// With no map ids it builds every map in scripts/maps/config.mjs.
+//
+// Output per map (committed, so the game never needs the network):
+//   src/map/<id>.json         tiles, sea crossings, ground types, places, seas, countries, tribes,
+//                             smooth coastlines
+//   src/map/<id>-relief.png   heights at 2 pixels per tile, for hill shading
+//   (the Europe test map keeps its old file names: europe.json and relief.png)
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { deflateSync } from 'node:zlib';
+import { MAPS } from './maps/config.mjs';
+import { PLACES } from './maps/places.mjs';
+import { TRIBES } from './maps/tribes.mjs';
+import { SEAS } from './maps/seas.mjs';
+import { makeProjection } from './maps/projection.mjs';
 
-const dataDir = process.argv[2];
-if (!dataDir) {
-  console.error('Pass the folder that holds ne_50m_land.geojson and ne_50m_lakes.geojson');
+const [neDir, rasterDir, ...only] = process.argv.slice(2);
+if (!neDir || !rasterDir) {
+  console.error('Usage: node scripts/build-map.mjs <natural earth folder> <raster folder> [map id ...]');
   process.exit(1);
 }
 
-// Map window and size.
-const LON0 = -12, LON1 = 42, LAT0 = 33, LAT1 = 62;
-const WIDTH = 480;
-const COS = Math.cos(((LAT0 + LAT1) / 2) * Math.PI / 180);
-const PX_PER_DEG = WIDTH / ((LON1 - LON0) * COS);
-const HEIGHT = Math.round((LAT1 - LAT0) * PX_PER_DEG);
-const MIN_ISLAND = 12;   // land pieces smaller than this become sea
-const MAX_CROSSING = 11; // longest sea crossing, in tiles (about 90 km)
-const SHORT_CROSSING = 3;
+const SEA = 0, LAND = 1, CUT_OFF = 2;
+const GROUND = { PLAINS: 0, FOREST: 1, HILLS: 2, MOUNTAINS: 3, DESERT: 4 };
+const RELIEF_SCALE = 2;
 
-const lonToX = (lon) => (lon - LON0) * COS * PX_PER_DEG;
-const latToY = (lat) => (LAT1 - lat) * PX_PER_DEG;
+// ------------------------------------------------------------------ inputs
 
-function rings(geojson, keep = () => true) {
+const geoCache = new Map();
+function geo(name) {
+  if (!geoCache.has(name)) geoCache.set(name, JSON.parse(readFileSync(join(neDir, `${name}.geojson`), 'utf8')));
+  return geoCache.get(name);
+}
+const sizes = JSON.parse(readFileSync(join(rasterDir, 'sizes.json'), 'utf8'));
+const TOPO = { w: sizes.topology[0], h: sizes.topology[1], d: readFileSync(join(rasterDir, 'topology.bin')), c: 1 };
+const MARBLE = { w: sizes.bluemarble[0], h: sizes.bluemarble[1], d: readFileSync(join(rasterDir, 'bluemarble.bin')), c: 3 };
+
+/** Bilinear sample of an equirectangular world image at a longitude and latitude. */
+function sample(img, lon, lat, ch = 0) {
+  let fx = ((lon + 180) / 360) * img.w - 0.5;
+  const fy = Math.min(img.h - 1, Math.max(0, ((90 - lat) / 180) * img.h - 0.5));
+  fx = ((fx % img.w) + img.w) % img.w;
+  const x0 = Math.floor(fx), y0 = Math.floor(fy), tx = fx - x0, ty = fy - y0;
+  const x1 = (x0 + 1) % img.w, y1 = Math.min(img.h - 1, y0 + 1);
+  const at = (x, y) => img.d[(y * img.w + x) * img.c + ch];
+  return (at(x0, y0) * (1 - tx) + at(x1, y0) * tx) * (1 - ty) + (at(x0, y1) * (1 - tx) + at(x1, y1) * tx) * ty;
+}
+
+// ------------------------------------------------------------------ geometry helpers
+
+/** Projects every ring of the features into tile coordinates, keeping rings whole across the seam. */
+function projectRings(proj, features, keep) {
   const out = [];
-  for (const f of geojson.features) {
-    if (!keep(f)) continue;
+  for (const f of features) {
+    if (keep && !keep(f)) continue;
     const g = f.geometry;
     const polys = g.type === 'Polygon' ? [g.coordinates] : g.type === 'MultiPolygon' ? g.coordinates : [];
-    for (const poly of polys) for (const ring of poly) out.push(ring.map(([lon, lat]) => [lonToX(lon), latToY(lat)]));
+    for (const poly of polys) {
+      for (const ring of poly) {
+        if (proj.seam === null) { out.push(ring.map(([lon, lat]) => proj.forwardRel(lon, lat))); continue; }
+        // Unwrap so the ring never jumps by 360 degrees, then move it to the side where most of it lies.
+        const rel = [];
+        let prev = null;
+        for (const [lon, lat] of ring) {
+          let r = proj.wrapLon(lon);
+          if (prev !== null) { while (r - prev > 180) r -= 360; while (r - prev < -180) r += 360; }
+          rel.push([r, lat]);
+          prev = r;
+        }
+        const mean = rel.reduce((s, p) => s + p[0], 0) / rel.length;
+        const shift = mean >= 180 ? -360 : mean < -180 ? 360 : 0;
+        out.push(rel.map(([r, lat]) => proj.forwardRel(r + shift, lat)));
+      }
+    }
   }
   return out;
 }
 
-// Even-odd scanline fill, sampling each tile at its centre.
-function rasterize(allRings, grid, value) {
-  const edges = [];
-  for (const ring of allRings) {
+/** Even-odd scanline fill at tile centres. */
+function rasterize(rings, W, H, grid, value) {
+  const rows = Array.from({ length: H }, () => []);
+  for (const ring of rings) {
     for (let i = 0; i < ring.length - 1; i++) {
-      const [x0, y0] = ring[i], [x1, y1] = ring[i + 1];
+      let [x0, y0] = ring[i], [x1, y1] = ring[i + 1];
       if (y0 === y1) continue;
-      edges.push(y0 < y1 ? [x0, y0, x1, y1] : [x1, y1, x0, y0]);
-    }
-  }
-  const rows = Array.from({ length: HEIGHT }, () => []);
-  for (const [x0, y0, x1, y1] of edges) {
-    const yStart = Math.max(0, Math.ceil(y0 - 0.5)), yEnd = Math.min(HEIGHT - 1, Math.floor(y1 - 0.5));
-    for (let y = yStart; y <= yEnd; y++) {
-      const cy = y + 0.5;
-      if (cy < y0 || cy >= y1) continue;
-      rows[y].push(x0 + ((cy - y0) / (y1 - y0)) * (x1 - x0));
-    }
-  }
-  for (let y = 0; y < HEIGHT; y++) {
-    const xs = rows[y].sort((a, b) => a - b);
-    for (let i = 0; i + 1 < xs.length; i += 2) {
-      const a = Math.max(0, Math.ceil(xs[i] - 0.5)), b = Math.min(WIDTH - 1, Math.floor(xs[i + 1] - 0.5));
-      for (let x = a; x <= b; x++) grid[y * WIDTH + x] = value;
-    }
-  }
-}
-
-const land = JSON.parse(readFileSync(join(dataDir, 'ne_50m_land.geojson'), 'utf8'));
-const lakes = JSON.parse(readFileSync(join(dataDir, 'ne_50m_lakes.geojson'), 'utf8'));
-const grid = new Uint8Array(WIDTH * HEIGHT); // 0 sea, 1 land, 2 land nobody can reach
-rasterize(rings(land), grid, 1);
-rasterize(rings(lakes, (f) => (f.properties.scalerank ?? 9) <= 4), grid, 0);
-
-// Connected land pieces (4-neighbour).
-function components() {
-  const comp = new Int32Array(WIDTH * HEIGHT).fill(-1);
-  const sizes = [];
-  const stack = [];
-  for (let i = 0; i < grid.length; i++) {
-    if (grid[i] === 0 || comp[i] !== -1) continue;
-    const id = sizes.length;
-    let size = 0;
-    comp[i] = id; stack.push(i);
-    while (stack.length) {
-      const t = stack.pop(); size++;
-      const x = t % WIDTH, y = (t / WIDTH) | 0;
-      for (const [nx, ny] of [[x + 1, y], [x - 1, y], [x, y + 1], [x, y - 1]]) {
-        if (nx < 0 || ny < 0 || nx >= WIDTH || ny >= HEIGHT) continue;
-        const n = ny * WIDTH + nx;
-        if (grid[n] !== 0 && comp[n] === -1) { comp[n] = id; stack.push(n); }
+      if (y0 > y1) { [x0, y0, x1, y1] = [x1, y1, x0, y0]; }
+      const ys = Math.max(0, Math.ceil(y0 - 0.5)), ye = Math.min(H - 1, Math.floor(y1 - 0.5));
+      for (let y = ys; y <= ye; y++) {
+        const cy = y + 0.5;
+        if (cy < y0 || cy >= y1) continue;
+        rows[y].push(x0 + ((cy - y0) / (y1 - y0)) * (x1 - x0));
       }
     }
-    sizes.push(size);
   }
-  return { comp, sizes };
+  for (let y = 0; y < H; y++) {
+    const xs = rows[y].sort((a, b) => a - b);
+    for (let i = 0; i + 1 < xs.length; i += 2) {
+      const a = Math.max(0, Math.ceil(xs[i] - 0.5)), b = Math.min(W - 1, Math.floor(xs[i + 1] - 0.5));
+      for (let x = a; x <= b; x++) grid[y * W + x] = value;
+    }
+  }
 }
 
-let { comp, sizes } = components();
-for (let i = 0; i < grid.length; i++) if (grid[i] && sizes[comp[i]] < MIN_ISLAND) grid[i] = 0;
-({ comp, sizes } = components());
+function ringArea(r) {
+  let a = 0;
+  for (let i = 0, j = r.length - 1; i < r.length; j = i++) a += (r[j][0] + r[i][0]) * (r[j][1] - r[i][1]);
+  return Math.abs(a / 2);
+}
 
-// Sea crossings: closest pair of coast tiles between two land pieces.
-const isCoast = (t) => {
-  const x = t % WIDTH, y = (t / WIDTH) | 0;
-  return [[1, 0], [-1, 0], [0, 1], [0, -1]].some(([dx, dy]) => {
-    const nx = x + dx, ny = y + dy;
-    return nx >= 0 && ny >= 0 && nx < WIDTH && ny < HEIGHT && grid[ny * WIDTH + nx] === 0;
-  });
-};
-const coast = [];
-for (let i = 0; i < grid.length; i++) if (grid[i] && isCoast(i)) coast.push(i);
-const coastSet = new Uint8Array(grid.length);
-for (const t of coast) coastSet[t] = 1;
-const best = new Map(); // "a,b" -> {d, ta, tb}
-for (const t of coast) {
-  const x = t % WIDTH, y = (t / WIDTH) | 0, c = comp[t];
-  for (let dy = -MAX_CROSSING; dy <= MAX_CROSSING; dy++) {
-    for (let dx = -MAX_CROSSING; dx <= MAX_CROSSING; dx++) {
+/** Douglas-Peucker line simplification. A closed ring is split at its farthest point first. */
+function simplify(pts, tol) {
+  if (pts.length < 4) return pts;
+  const [fx, fy] = pts[0], [lx, ly] = pts[pts.length - 1];
+  if (fx === lx && fy === ly) {
+    let far = 1, fd = -1;
+    for (let i = 1; i < pts.length - 1; i++) {
+      const d = (pts[i][0] - fx) ** 2 + (pts[i][1] - fy) ** 2;
+      if (d > fd) { fd = d; far = i; }
+    }
+    return [...simplify(pts.slice(0, far + 1), tol).slice(0, -1), ...simplify(pts.slice(far), tol)];
+  }
+  const keep = new Uint8Array(pts.length);
+  keep[0] = keep[pts.length - 1] = 1;
+  const stack = [[0, pts.length - 1]];
+  while (stack.length) {
+    const [a, b] = stack.pop();
+    const [ax, ay] = pts[a], [bx, by] = pts[b];
+    const dx = bx - ax, dy = by - ay, len = Math.hypot(dx, dy) || 1e-9;
+    let best = -1, bestD = tol;
+    for (let i = a + 1; i < b; i++) {
+      const d = Math.abs((pts[i][0] - ax) * dy - (pts[i][1] - ay) * dx) / len;
+      if (d > bestD) { bestD = d; best = i; }
+    }
+    if (best >= 0) { keep[best] = 1; stack.push([a, best], [best, b]); }
+  }
+  return pts.filter((_, i) => keep[i]);
+}
+
+/** Clips a closed ring to a rectangle (Sutherland-Hodgman). */
+function clipRing(ring, x0, y0, x1, y1) {
+  let pts = ring;
+  const edges = [
+    (p) => p[0] >= x0, (p) => p[0] <= x1, (p) => p[1] >= y0, (p) => p[1] <= y1,
+  ];
+  const cut = [
+    (a, b) => { const t = (x0 - a[0]) / (b[0] - a[0]); return [x0, a[1] + t * (b[1] - a[1])]; },
+    (a, b) => { const t = (x1 - a[0]) / (b[0] - a[0]); return [x1, a[1] + t * (b[1] - a[1])]; },
+    (a, b) => { const t = (y0 - a[1]) / (b[1] - a[1]); return [a[0] + t * (b[0] - a[0]), y0]; },
+    (a, b) => { const t = (y1 - a[1]) / (b[1] - a[1]); return [a[0] + t * (b[0] - a[0]), y1]; },
+  ];
+  for (let e = 0; e < 4 && pts.length; e++) {
+    const out = [];
+    for (let i = 0; i < pts.length; i++) {
+      const a = pts[(i + pts.length - 1) % pts.length], b = pts[i];
+      const ina = edges[e](a), inb = edges[e](b);
+      if (inb) { if (!ina) out.push(cut[e](a, b)); out.push(b); } else if (ina) out.push(cut[e](a, b));
+    }
+    pts = out;
+  }
+  return pts;
+}
+
+// ------------------------------------------------------------------ PNG (8-bit grey)
+
+const CRC_TABLE = (() => {
+  const t = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; }
+  return t;
+})();
+function crc32(buf) {
+  let c = 0xffffffff;
+  for (const b of buf) c = CRC_TABLE[(c ^ b) & 255] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+function chunk(type, data) {
+  const len = Buffer.alloc(4); len.writeUInt32BE(data.length);
+  const td = Buffer.concat([Buffer.from(type, 'ascii'), data]);
+  const crc = Buffer.alloc(4); crc.writeUInt32BE(crc32(td));
+  return Buffer.concat([len, td, crc]);
+}
+function greyPng(w, h, pix) {
+  const raw = Buffer.alloc((w + 1) * h);
+  for (let y = 0; y < h; y++) {
+    raw[y * (w + 1)] = 1; // Sub filter: smaller files for smooth images
+    for (let x = 0; x < w; x++) raw[y * (w + 1) + 1 + x] = (pix[y * w + x] - (x ? pix[y * w + x - 1] : 0)) & 255;
+  }
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(w, 0); ihdr.writeUInt32BE(h, 4); ihdr[8] = 8; ihdr[9] = 0;
+  return Buffer.concat([
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    chunk('IHDR', ihdr), chunk('IDAT', deflateSync(raw, { level: 9 })), chunk('IEND', Buffer.alloc(0)),
+  ]);
+}
+
+function rle(arr) {
+  const out = [];
+  let cur = arr[0], n = 0;
+  for (const v of arr) { if (v === cur) n++; else { out.push(cur, n); cur = v; n = 1; } }
+  out.push(cur, n);
+  return out;
+}
+
+// ------------------------------------------------------------------ one map
+
+function build(cfg) {
+  const proj = makeProjection(cfg);
+  const W = proj.width, H = proj.height, N = W * H;
+  const res = cfg.land ?? '50m';
+  const southLimit = cfg.dropBelowLat ?? -90;
+  const keepLand = (f) => {
+    const g = f.geometry;
+    const polys = g.type === 'Polygon' ? [g.coordinates] : g.coordinates;
+    let maxLat = -90;
+    for (const p of polys) for (const [, lat] of p[0]) if (lat > maxLat) maxLat = lat;
+    return maxLat > southLimit;
+  };
+  const landRings = projectRings(proj, geo(`ne_${res}_land`).features, keepLand);
+  const lakeRings = projectRings(proj, geo(`ne_${res}_lakes`).features, (f) => (f.properties.scalerank ?? 9) <= (cfg.lakeRank ?? 4));
+  const grid = new Uint8Array(N);
+  rasterize(landRings, W, H, grid, LAND);
+  rasterize(lakeRings, W, H, grid, SEA);
+
+  // Latitude and longitude at each tile centre (null outside the projection).
+  const lonA = new Float32Array(N), latA = new Float32Array(N);
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const ll = proj.inverse(x + 0.5, y + 0.5);
+    const i = y * W + x;
+    if (!ll) { lonA[i] = NaN; latA[i] = NaN; grid[i] = SEA; continue; }
+    lonA[i] = ll[0]; latA[i] = ll[1];
+    if (ll[1] < southLimit) grid[i] = SEA;
+  }
+
+  // ---- ground types from heights and Blue Marble colours, averaged over each tile.
+  // Hills and mountains come from how much the height changes within about 45 km, so flat
+  // high plateaus (Mongolia, Iran) stay open ground.
+  const SUB = 3;
+  const ground = new Uint8Array(N);
+  const ice = new Uint8Array(N);
+  const OFF = [-0.4, -0.2, 0, 0.2, 0.4];
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const i = y * W + x;
+    if (grid[i] === SEA) continue;
+    let e = 0, r = 0, g = 0, b = 0, n = 0;
+    for (let sy = 0; sy < SUB; sy++) for (let sx = 0; sx < SUB; sx++) {
+      const ll = proj.inverse(x + (sx + 0.5) / SUB, y + (sy + 0.5) / SUB);
+      if (!ll) continue;
+      e += sample(TOPO, ll[0], ll[1]);
+      r += sample(MARBLE, ll[0], ll[1], 0); g += sample(MARBLE, ll[0], ll[1], 1); b += sample(MARBLE, ll[0], ll[1], 2);
+      n++;
+    }
+    if (!n) continue;
+    e /= n; r /= n; g /= n; b /= n;
+    const lat = latA[i], lon = lonA[i];
+    const kx = 1 / Math.max(0.2, Math.cos((lat * Math.PI) / 180));
+    let lo = 1e9, hi = -1e9;
+    for (const oy of OFF) for (const ox of OFF) {
+      const h = sample(TOPO, lon + ox * kx, lat + oy);
+      if (h < lo) lo = h;
+      if (h > hi) hi = h;
+    }
+    const relief = hi - lo;
+    const bright = (r + g + b) / 3;
+    const sat = Math.max(r, g, b) - Math.min(r, g, b);
+    // Ice sheets and glaciers: very bright, grey-white.
+    // Ice sheets (Greenland, Arctic ice caps): very bright, grey-white and high. Snowy lowland
+    // tundra in the same picture stays open ground.
+    if (bright > 195 && sat < 28 && e > 45 && Math.abs(lat) > 58) { ice[i] = 1; continue; }
+    const greenness = g - (r + b) / 2;
+    if (e > (cfg.mountainHeight ?? 110) || (e > 55 && relief > 45)) ground[i] = GROUND.MOUNTAINS;
+    else if ((bright > 112 && r - b > 30) || (r > 105 && g < 0.68 * r)) ground[i] = GROUND.DESERT;
+    else if (relief > (cfg.hillRelief ?? 26) || (e > 45 && relief > 14)) ground[i] = GROUND.HILLS;
+    else if (bright < 42 && greenness > -1) ground[i] = GROUND.FOREST;
+    else ground[i] = GROUND.PLAINS;
+  }
+  // Ice: drawn as land but never owned.
+  if (cfg.iceIsCutOff) for (let i = 0; i < N; i++) if (grid[i] === LAND && ice[i]) grid[i] = CUT_OFF;
+
+  // ---- land pieces, small islands, sea crossings
+  const comps = () => {
+    const comp = new Int32Array(N).fill(-1);
+    const sz = [];
+    const stack = [];
+    for (let i = 0; i < N; i++) {
+      if (grid[i] !== LAND || comp[i] !== -1) continue;
+      const id = sz.length;
+      let s = 0;
+      comp[i] = id; stack.push(i);
+      while (stack.length) {
+        const t = stack.pop(); s++;
+        const x = t % W;
+        for (const n of [x + 1 < W ? t + 1 : -1, x > 0 ? t - 1 : -1, t + W < N ? t + W : -1, t - W]) {
+          if (n >= 0 && grid[n] === LAND && comp[n] === -1) { comp[n] = id; stack.push(n); }
+        }
+      }
+      sz.push(s);
+    }
+    return { comp, sz };
+  };
+  let { comp, sz } = comps();
+  for (let i = 0; i < N; i++) if (grid[i] === LAND && sz[comp[i]] < cfg.minIsland) grid[i] = SEA;
+  ({ comp, sz } = comps());
+
+  const isCoast = (t) => {
+    const x = t % W;
+    return (x + 1 < W && grid[t + 1] === SEA) || (x > 0 && grid[t - 1] === SEA) || (t + W < N && grid[t + W] === SEA) || (t >= W && grid[t - W] === SEA);
+  };
+  const coastTiles = [];
+  const coastSet = new Uint8Array(N);
+  for (let i = 0; i < N; i++) if (grid[i] === LAND && isCoast(i)) { coastTiles.push(i); coastSet[i] = 1; }
+  const best = new Map();
+  const MC = cfg.maxCrossing;
+  for (const t of coastTiles) {
+    const x = t % W, y = (t / W) | 0, c = comp[t];
+    for (let dy = -MC; dy <= MC; dy++) for (let dx = -MC; dx <= MC; dx++) {
       const nx = x + dx, ny = y + dy;
-      if (nx < 0 || ny < 0 || nx >= WIDTH || ny >= HEIGHT) continue;
-      const n = ny * WIDTH + nx;
+      if (nx < 0 || ny < 0 || nx >= W || ny >= H) continue;
+      const n = ny * W + nx;
       if (!coastSet[n] || comp[n] <= c) continue;
       const d = Math.hypot(dx, dy);
-      if (d > MAX_CROSSING) continue;
+      if (d > MC) continue;
       const key = c + ',' + comp[n];
       const cur = best.get(key);
       if (!cur || d < cur.d) best.set(key, { a: c, b: comp[n], d, ta: t, tb: n });
     }
   }
-}
-// Keep a minimum spanning forest, plus every very short strait.
-const candidates = [...best.values()].sort((p, q) => p.d - q.d);
-const parent = sizes.map((_, i) => i);
-const find = (i) => (parent[i] === i ? i : (parent[i] = find(parent[i])));
-const crossings = [];
-for (const e of candidates) {
-  const ra = find(e.a), rb = find(e.b);
-  if (ra !== rb) { parent[ra] = rb; crossings.push(e); }
-  else if (e.d <= SHORT_CROSSING) crossings.push(e);
-}
-// Hand-placed crossings, so no island hangs on one easily held strait.
-// [name, lat, lon, lat, lon]: each end snaps to the nearest coast tile.
-const EXTRA_CROSSINGS = [
-  ['Britain to Brittany', 50.35, -4.15, 48.7, -3.95],
-  ['Britain to the Low Countries', 52.45, 1.75, 52.35, 4.6],
-];
-function nearestCoast(lat, lon) {
-  const px = lonToX(lon) - 0.5, py = latToY(lat) - 0.5;
-  let best = -1, bestD = Infinity;
-  for (const t of coast) {
-    const d = (t % WIDTH - px) ** 2 + (((t / WIDTH) | 0) - py) ** 2;
-    if (d < bestD) { bestD = d; best = t; }
+  const parent = sz.map((_, i) => i);
+  const find = (i) => (parent[i] === i ? i : (parent[i] = find(parent[i])));
+  const crossings = [];
+  for (const e of [...best.values()].sort((p, q) => p.d - q.d)) {
+    const ra = find(e.a), rb = find(e.b);
+    if (ra !== rb) { parent[ra] = rb; crossings.push(e); } else if (e.d <= cfg.shortCrossing) crossings.push(e);
   }
-  return best;
-}
-for (const [, la, lo, lb, lob] of EXTRA_CROSSINGS) {
-  const ta = nearestCoast(la, lo), tb = nearestCoast(lb, lob);
-  crossings.push({ a: comp[ta], b: comp[tb], d: 0, ta, tb });
-  const ra = find(comp[ta]), rb = find(comp[tb]);
-  if (ra !== rb) parent[ra] = rb;
-}
-
-// Land not joined to the largest piece can never be reached: mark it.
-const main = sizes.indexOf(Math.max(...sizes));
-for (let i = 0; i < grid.length; i++) if (grid[i] && find(comp[i]) !== find(main)) grid[i] = 2;
-const usedCrossings = crossings.filter((e) => find(e.a) === find(main));
-
-// Place names: ancient towns and lands (approximate positions).
-const PLACES = [
-  ['Londinium', 51.51, -0.12, 't'], ['Eboracum', 53.96, -1.08, 't'], ['Deva', 53.19, -2.89, 't'],
-  ['Camulodunum', 51.89, 0.9, 't'], ['Isca', 50.72, -3.53, 't'], ['Lutetia', 48.85, 2.35, 't'],
-  ['Burdigala', 44.84, -0.58, 't'], ['Lugdunum', 45.76, 4.83, 't'], ['Massalia', 43.3, 5.37, 't'],
-  ['Narbo', 43.18, 3.0, 't'], ['Durocortorum', 49.25, 4.03, 't'], ['Gesoriacum', 50.73, 1.6, 't'],
-  ['Condate', 48.11, -1.68, 't'], ['Tarraco', 41.12, 1.25, 't'], ['Caesaraugusta', 41.65, -0.88, 't'],
-  ['Toletum', 39.86, -4.02, 't'], ['Corduba', 37.88, -4.78, 't'], ['Gades', 36.53, -6.29, 't'],
-  ['Olisipo', 38.72, -9.14, 't'], ['Emerita', 38.92, -6.34, 't'], ['Brigantium', 43.37, -8.4, 't'],
-  ['Carthago Nova', 37.6, -0.98, 't'], ['Valentia', 39.47, -0.38, 't'], ['Asturica', 42.46, -6.06, 't'],
-  ['Roma', 41.9, 12.5, 't'], ['Neapolis', 40.85, 14.27, 't'], ['Mediolanum', 45.46, 9.19, 't'],
-  ['Ravenna', 44.42, 12.2, 't'], ['Aquileia', 45.77, 13.37, 't'], ['Genua', 44.41, 8.93, 't'],
-  ['Tarentum', 40.47, 17.24, 't'], ['Syracusae', 37.07, 15.29, 't'], ['Panormus', 38.12, 13.36, 't'],
-  ['Caralis', 39.22, 9.11, 't'], ['Aleria', 42.1, 9.5, 't'], ['Colonia', 50.94, 6.96, 't'],
-  ['Mogontiacum', 50.0, 8.27, 't'], ['Treverorum', 49.75, 6.64, 't'], ['Argentoratum', 48.58, 7.75, 't'],
-  ['Vindobona', 48.2, 16.37, 't'], ['Aquincum', 47.5, 19.05, 't'], ['Sirmium', 44.97, 19.61, 't'],
-  ['Salona', 43.54, 16.48, 't'], ['Dyrrachium', 41.32, 19.45, 't'], ['Pella', 40.76, 22.52, 't'],
-  ['Thessalonica', 40.64, 22.94, 't'], ['Athenae', 37.98, 23.73, 't'], ['Sparta', 37.07, 22.43, 't'],
-  ['Corinthus', 37.91, 22.88, 't'], ['Delphi', 38.48, 22.5, 't'], ['Serdica', 42.7, 23.32, 't'],
-  ['Philippopolis', 42.14, 24.75, 't'], ['Byzantium', 41.01, 28.98, 't'], ['Odessos', 43.2, 27.9, 't'],
-  ['Tomis', 44.17, 28.65, 't'], ['Olbia', 46.69, 31.9, 't'], ['Chersonesus', 44.61, 33.49, 't'],
-  ['Sinope', 42.03, 35.15, 't'], ['Ancyra', 39.93, 32.85, 't'], ['Ephesus', 37.94, 27.34, 't'],
-  ['Pergamon', 39.13, 27.18, 't'], ['Troia', 39.96, 26.24, 't'], ['Rhodos', 36.43, 28.22, 't'],
-  ['Knossos', 35.3, 25.16, 't'], ['Salamis', 35.18, 33.9, 't'], ['Tarsus', 36.92, 34.9, 't'],
-  ['Antiochia', 36.2, 36.16, 't'], ['Trapezus', 41.0, 39.72, 't'], ['Carthago', 36.85, 10.32, 't'],
-  ['Hippo Regius', 36.88, 7.75, 't'], ['Cirta', 36.37, 6.61, 't'], ['Caesarea', 36.6, 2.19, 't'],
-  ['Tingis', 35.77, -5.8, 't'], ['Volubilis', 34.07, -5.55, 't'], ['Tyrus', 33.27, 35.2, 't'],
-  ['Apulum', 46.07, 23.57, 't'], ['Sarmizegetusa', 45.62, 23.31, 't'], ['Tyras', 46.2, 30.35, 't'],
-  ['Caledonia', 57.0, -4.5, 'r'], ['Hibernia', 53.3, -8.0, 'r'], ['Britannia', 52.5, -1.5, 'r'],
-  ['Gallia', 46.8, 2.5, 'r'], ['Hispania', 40.2, -4.0, 'r'], ['Italia', 42.8, 12.6, 'r'],
-  ['Germania', 52.0, 10.5, 'r'], ['Scandia', 59.5, 15.0, 'r'], ['Sarmatia', 52.0, 31.0, 'r'],
-  ['Dacia', 46.0, 25.0, 'r'], ['Pannonia', 46.8, 18.0, 'r'], ['Thracia', 42.0, 26.0, 'r'],
-  ['Graecia', 39.5, 22.0, 'r'], ['Anatolia', 39.0, 33.0, 'r'], ['Africa', 35.0, 8.0, 'r'],
-  ['Mauretania', 34.5, -3.0, 'r'], ['Aestii', 55.0, 23.0, 'r'], ['Venedi', 52.5, 20.0, 'r'],
-  ['Cimbri', 56.0, 9.3, 'r'], ['Raetia', 47.3, 10.5, 'r'], ['Illyria', 43.5, 18.5, 'r'],
-];
-const places = [];
-for (const [name, lat, lon, kind] of PLACES) {
-  const px = Math.round(lonToX(lon) - 0.5), py = Math.round(latToY(lat) - 0.5);
-  let found = -1, bestD = 1e9;
-  for (let dy = -4; dy <= 4; dy++) for (let dx = -4; dx <= 4; dx++) {
-    const x = px + dx, y = py + dy;
-    if (x < 0 || y < 0 || x >= WIDTH || y >= HEIGHT) continue;
-    if (grid[y * WIDTH + x] !== 1) continue;
-    const d = dx * dx + dy * dy;
-    if (d < bestD) { bestD = d; found = y * WIDTH + x; }
+  const nearestCoast = (lat, lon) => {
+    const [px, py] = proj.forward(lon, lat);
+    let bt = -1, bd = Infinity;
+    for (const t of coastTiles) {
+      const d = (t % W + 0.5 - px) ** 2 + (((t / W) | 0) + 0.5 - py) ** 2;
+      if (d < bd) { bd = d; bt = t; }
+    }
+    return [bt, Math.sqrt(bd)];
+  };
+  for (const [name, la, lo, lb, lob] of cfg.extraCrossings ?? []) {
+    const [ta, da] = nearestCoast(la, lo), [tb, db] = nearestCoast(lb, lob);
+    if (da > 6 || db > 6) console.warn(`  ${cfg.id}: crossing "${name}" snapped far from its ends (${da.toFixed(1)}, ${db.toFixed(1)} tiles)`);
+    if (comp[ta] === comp[tb]) { console.warn(`  ${cfg.id}: crossing "${name}" joins land that is already joined`); }
+    if (process.env.MAP_DEBUG) console.log(`  ${name}: tiles ${ta % W},${(ta / W) | 0} (piece ${sz[comp[ta]]}) to ${tb % W},${(tb / W) | 0} (piece ${sz[comp[tb]]})`);
+    crossings.push({ a: comp[ta], b: comp[tb], d: 0, ta, tb, name });
+    const ra = find(comp[ta]), rb = find(comp[tb]);
+    if (ra !== rb) parent[ra] = rb;
   }
-  if (found >= 0) places.push({ name, x: found % WIDTH, y: (found / WIDTH) | 0, kind: kind === 't' ? 'town' : 'land' });
+  const main = sz.indexOf(Math.max(...sz));
+  for (let i = 0; i < N; i++) if (grid[i] === LAND && find(comp[i]) !== find(main)) grid[i] = CUT_OFF;
+  const used = crossings.filter((e) => find(e.a) === find(main));
+  for (let i = 0; i < N; i++) if (grid[i] === SEA) ground[i] = 0;
+
+  // ---- snapping lat/lon to playable land
+  const snap = (lat, lon, radius) => {
+    const [fx, fy] = proj.forward(lon, lat);
+    const px = Math.floor(fx), py = Math.floor(fy);
+    let bt = -1, bd = Infinity;
+    for (let dy = -radius; dy <= radius; dy++) for (let dx = -radius; dx <= radius; dx++) {
+      const x = px + dx, y = py + dy;
+      if (x < 0 || y < 0 || x >= W || y >= H || grid[y * W + x] !== LAND) continue;
+      const d = dx * dx + dy * dy;
+      if (d < bd) { bd = d; bt = y * W + x; }
+    }
+    return bt;
+  };
+  const inside = (lat, lon) => {
+    const [x, y] = proj.forward(lon, lat);
+    return x >= 0 && y >= 0 && x < W && y < H;
+  };
+  const dist = (a, b) => Math.hypot(a % W - b % W, ((a / W) | 0) - ((b / W) | 0));
+
+  // ---- places: each era picks its own names with spacing, biggest first
+  const places = new Map(); // tile -> place
+  for (const kind of ['town', 'land']) {
+    for (const era of ['ancient', 'medieval']) {
+      const chosen = [];
+      const spacing = kind === 'town' ? cfg.townSpacing : cfg.landSpacing;
+      const cands = PLACES.filter((p) => p[5] === kind && p[4] <= (kind === 'town' ? cfg.maxTownRank : cfg.maxLandRank)
+        && (era === 'ancient' ? p[0] : p[1] === null ? p[0] : p[1]) && inside(p[2], p[3]))
+        .sort((p, q) => p[4] - q[4]);
+      for (const p of cands) {
+        const t = kind === 'town' ? snap(p[2], p[3], 3) : (() => { const [x, y] = proj.forward(p[3], p[2]); return Math.floor(y) * W + Math.floor(x); })();
+        if (t < 0 || (kind === 'land' && grid[t] === SEA && !cfg.landLabelsOnSea)) continue;
+        if (chosen.some((c) => dist(c, t) < spacing)) continue;
+        chosen.push(t);
+        const key = `${kind}:${p[0] || p[1]}:${p[2]}`;
+        if (!places.has(key)) places.set(key, { p, t, eras: new Set() });
+        places.get(key).eras.add(era);
+      }
+    }
+  }
+  const placeOut = [];
+  for (const { p, t, eras } of places.values()) {
+    const ancient = eras.has('ancient') ? p[0] : '';
+    const medieval = eras.has('medieval') ? (p[1] === null ? p[0] : p[1]) : '';
+    const o = { name: ancient, x: t % W, y: (t / W) | 0, kind: p[5] };
+    if (medieval !== ancient) o.medieval = medieval;
+    placeOut.push(o);
+  }
+
+  // ---- countries and tribes
+  const countries = [];
+  for (const c of cfg.countries) {
+    const t = snap(c.lat, c.lon, 6);
+    if (t < 0) { console.warn(`  ${cfg.id}: country ${c.name} is not on playable land`); continue; }
+    countries.push({ name: c.name, color: c.color, tile: t, lat: c.lat, lon: c.lon });
+  }
+  const tribes = [];
+  for (const [name, lat, lon, tier] of TRIBES) {
+    if ((tier ?? 1) > cfg.maxTribeTier || !inside(lat, lon)) continue;
+    const t = snap(lat, lon, 4);
+    if (t < 0) continue;
+    if (countries.some((c) => dist(c.tile, t) < cfg.tribeGapCountry)) continue;
+    if (tribes.some((o) => dist(o.tile, t) < cfg.tribeGap)) continue;
+    tribes.push({ name, tile: t });
+  }
+
+  // ---- seas
+  const seas = [];
+  for (const [ancient, medieval, lat, lon, sizeDeg, angle, set] of SEAS) {
+    if (set !== (cfg.seaSet ?? 'r') || !inside(lat, lon)) continue;
+    const [x, y] = proj.forward(lon, lat);
+    const [, y2] = proj.forward(lon, lat - 1);
+    const size = +(Math.min(cfg.maxSeaSize ?? 9, sizeDeg * (y2 - y))).toFixed(2);
+    if (size < 1.2) continue;
+    // Keep flat labels inside the map: the basemap draws them in capitals with wide letter spacing.
+    let cx = x;
+    if (!angle) {
+      const half = (Math.max(ancient.length, (medieval ?? '').length) * size * 0.98) / 2;
+      cx = Math.min(W - half - 1, Math.max(half + 1, x));
+    }
+    const s = { name: ancient, x: +cx.toFixed(1), y: +y.toFixed(1), size, angle: angle ?? 0 };
+    if (medieval && medieval !== ancient) s.medieval = medieval;
+    seas.push(s);
+  }
+
+  // ---- smooth coastlines for drawing (land and big lakes), in tiles
+  const coast = [];
+  const tol = cfg.coastTolerance ?? 0.3;
+  for (const ring of [...landRings, ...lakeRings]) {
+    let r = clipRing(ring.slice(0, -1), -2, -2, W + 2, H + 2);
+    if (r.length < 3 || ringArea(r) < cfg.minIsland * 0.6) continue;
+    r = simplify([...r, r[0]], tol);
+    if (r.length < 4) continue;
+    const flat = [];
+    for (let i = 0; i < r.length - 1; i++) flat.push(Math.round(r[i][0] * 10) / 10, Math.round(r[i][1] * 10) / 10);
+    coast.push(flat);
+  }
+
+  // ---- heights for hill shading
+  const RW = W * RELIEF_SCALE, RH = H * RELIEF_SCALE;
+  const relief = new Uint8Array(RW * RH);
+  for (let y = 0; y < RH; y++) for (let x = 0; x < RW; x++) {
+    const ll = proj.inverse((x + 0.5) / RELIEF_SCALE, (y + 0.5) / RELIEF_SCALE);
+    if (!ll) continue;
+    relief[y * RW + x] = Math.round(sample(TOPO, ll[0], ll[1]));
+  }
+
+  const playable = grid.reduce((n, v) => n + (v === LAND ? 1 : 0), 0);
+  const out = {
+    id: cfg.id,
+    name: cfg.name,
+    source: 'Natural Earth 1:' + res + ' land and lakes (public domain); heights and land cover from three-globe (MIT) / NASA Blue Marble',
+    width: W,
+    height: H,
+    bounds: cfg.projection === 'equalearth'
+      ? { lon0: cfg.center - 180, lon1: cfg.center + 180, lat0: cfg.latBottom, lat1: cfg.latTop }
+      : { lon0: cfg.lon0, lon1: cfg.lon1, lat0: cfg.lat0, lat1: cfg.lat1 },
+    projection: proj.params,
+    rle: rle(grid),
+    ground: rle(ground),
+    crossings: used.map((e) => [e.ta, e.tb]),
+    places: placeOut,
+    seas,
+    countries,
+    tribes,
+    coast,
+  };
+  const file = cfg.id === 'europe' ? 'europe.json' : `${cfg.id}.json`;
+  const reliefFile = cfg.id === 'europe' ? 'relief.png' : `${cfg.id}-relief.png`;
+  writeFileSync(new URL(`../src/map/${file}`, import.meta.url), JSON.stringify(out));
+  writeFileSync(new URL(`../src/map/${reliefFile}`, import.meta.url), greyPng(RW, RH, relief));
+  const gc = [0, 0, 0, 0, 0];
+  for (let i = 0; i < N; i++) if (grid[i] === LAND) gc[ground[i]]++;
+  const pct = (n) => ((n / playable) * 100).toFixed(0) + '%';
+  console.log(`${cfg.id}: ${W}x${H}, playable ${playable}, cut off ${grid.filter((v) => v === CUT_OFF).length}, crossings ${used.length}, ` +
+    `towns ${placeOut.filter((p) => p.kind === 'town').length}, lands ${placeOut.filter((p) => p.kind === 'land').length}, seas ${seas.length}, ` +
+    `countries ${countries.length}, tribes ${tribes.length}, coast points ${coast.reduce((n, r) => n + r.length / 2, 0)}, ` +
+    `ground plains ${pct(gc[0])} forest ${pct(gc[1])} hills ${pct(gc[2])} mountains ${pct(gc[3])} desert ${pct(gc[4])}, json ${(JSON.stringify(out).length / 1024).toFixed(0)} KB`);
+  return { out, grid, ground, W, H };
 }
 
-// Run-length encode the grid: [value, count, value, count, ...]
-const rle = [];
-let cur = grid[0], count = 0;
-for (const v of grid) {
-  if (v === cur) count++;
-  else { rle.push(cur, count); cur = v; count = 1; }
+const results = {};
+for (const cfg of MAPS) {
+  if (only.length && !only.includes(cfg.id)) continue;
+  results[cfg.id] = build(cfg);
 }
-rle.push(cur, count);
-
-const playable = grid.reduce((n, v) => n + (v === 1 ? 1 : 0), 0);
-const out = {
-  name: 'Europe (test map)',
-  source: 'Natural Earth 1:50m land and lakes (public domain)',
-  width: WIDTH,
-  height: HEIGHT,
-  bounds: { lon0: LON0, lon1: LON1, lat0: LAT0, lat1: LAT1 },
-  rle,
-  crossings: usedCrossings.map((e) => [e.ta, e.tb]),
-  places,
-};
-writeFileSync(new URL('../src/map/europe.json', import.meta.url), JSON.stringify(out));
-console.log(`map ${WIDTH}x${HEIGHT}, playable land ${playable} tiles, unreachable ${grid.filter((v) => v === 2).length}, crossings ${usedCrossings.length}, places ${places.length}, rle values ${rle.length}`);
+if (process.env.MAP_DEBUG) {
+  // Writes a picture of each map's ground types, for checking the classification by eye.
+  for (const [id, r] of Object.entries(results)) {
+    const pix = new Uint8Array(r.W * r.H);
+    const tone = [150, 70, 190, 255, 120];
+    for (let i = 0; i < pix.length; i++) pix[i] = r.grid[i] === SEA ? 0 : r.grid[i] === CUT_OFF ? 40 : tone[r.ground[i]];
+    writeFileSync(`/tmp/ground-${id}.png`, greyPng(r.W, r.H, pix));
+  }
+}

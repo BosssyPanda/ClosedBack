@@ -1,16 +1,26 @@
 import {
-  ATTACK_LOSS, ATTACK_REVEAL, BUILDING_GAP, CAPITAL_SIGHT, ENEMY_SPEED, MAX_TILES_PER_TICK, MIN_SPAWN_GAP,
-  NEWS_CELL, NOTICE_TICKS, RIDER_COOLDOWN_TICKS, RIDER_SIGHT, RIDER_SPEED, SPAWN_RADIUS, START_TROOPS,
-  TICKS_PER_SECOND, TOWER_ALARM_COOLDOWN_TICKS, TOWER_SIGHT, TRIBE_DEFENCE, TRIBE_SPAWN_RADIUS,
-  TRIBE_START_TROOPS, WILD_COST, WILD_SPEED, WIN_SHARE, cityCost, goldIncome, towerCost, troopCap, troopGrowth,
+  ATTACK_LOSS, ATTACK_REVEAL, BUILDING_GAP, CAPITAL_SIGHT, CASTLE_BONUS, CITY_DEFENCE, CITY_PLUNDER, CITY_RADIUS,
+  CROSSBOW_DEFENCE, ENEMY_SPEED, FAST_SCOUT_SIGHT, FAST_SCOUT_SPEED, GARRISON_DEFENCE, GARRISON_RADIUS, IRON_LOSS,
+  LONGBOW_BONUS, MAX_POSTS, MAX_SCOUTS, MAX_TILES_PER_TICK, MEDIEVAL_CAP, MEDIEVAL_CAVALRY_SPEED, MEDIEVAL_GOLD,
+  MEDIEVAL_INFANTRY_LOSS, MEDIEVAL_SIEGE_FORT, MIN_POST_TROOPS, MIN_SPAWN_GAP, NEWS_CELL, NOTICE_TICKS, ONE_ONLY,
+  PIGEON_RANGE, POST_DEFENCE, POST_RADIUS, RELAY_SPEED, RESEARCH, RIDER_COOLDOWN_TICKS, RIDER_SIGHT, RIDER_SPEED,
+  ROUGH_LOSS, SCOUT_GOLD, SCOUT_LINGER_TICKS, SCOUT_SIGHT, SCOUT_SIGHT_EVERY, SCOUT_SPEED, SCOUT_TROOPS, SIGNAL_RANGE,
+  SIGNAL_TOWER_SIGHT, SPAWN_RADIUS, SPEARHEAD_PULL, START_GOLD, START_TROOPS, TICKS_PER_SECOND,
+  TOWER_ALARM_COOLDOWN_TICKS, TOWER_SIGHT, TRIBE_DEFENCE, TRIBE_SPAWN_RADIUS, TRIBE_START_TROOPS, UNITS, WALLS_BONUS,
+  WILD_COST, WILD_SPEED, WIN_SHARE, buildingCost, goldIncome, troopCap, troopGrowth,
 } from './config';
 import { TileHeap } from './heap';
 import { Building, Knowledge } from './knowledge';
-import { GameMap, tileAtLatLon } from './map';
-import type { BuildingType, Intent, PlayerInfo, PlayerKind, Report, ReportKind } from './protocol';
+import { GameMap, GROUND } from './map';
+import type { BuildingType, Intent, PlayerInfo, PlayerKind, Report, ReportKind, ResearchId, SeenAttack, UnitType } from './protocol';
 import { Rng } from './rng';
-import { COUNTRIES, HUMAN_COLOR, TRIBES, TRIBE_COLORS } from './setup';
+import { HUMAN_COLOR, TRIBE_COLORS } from './setup';
 import { thinkCountry, thinkTribe } from './ai';
+import { General, generalFor } from './generals';
+
+/** Rough ground: forest, hills and mountains cost attackers more troops. */
+const ROUGH = new Set<number>([GROUND.FOREST, GROUND.HILLS, GROUND.MOUNTAINS]);
+const NO_BUILDINGS = (): Record<BuildingType, number> => ({ city: 0, tower: 0, garrison: 0, stables: 0, workshop: 0 });
 
 export interface Player {
   id: number;
@@ -22,8 +32,13 @@ export interface Player {
   troops: number;
   gold: number;
   tiles: number;
-  cities: number;
-  towers: number;
+  /** How many buildings of each type we own. */
+  counts: Record<BuildingType, number>;
+  era: number; // 0 ancient, 1 medieval
+  done: Set<ResearchId>;
+  research: { item: ResearchId; startTick: number; endTick: number } | null;
+  /** Countries only: the famous general who leads them (undefined = standard AI). */
+  general?: General;
   capital: number;
   home: number; // where a country starts
   // Bounding box of every tile ever owned (only used to speed up scans).
@@ -43,7 +58,31 @@ export interface Attack {
   troops: number;
   taken: number;
   focus: number;
+  unit: UnitType;
+  /** Head of the march: the tile taken nearest to the focus so far (-1 = none yet). */
+  tip: number;
+  tipD: number;
   heap: TileHeap;
+}
+
+/** A scouting party riding into the fog. */
+export interface Scout {
+  id: number;
+  owner: number;
+  x: number; y: number; // tile coordinates (centre of a tile = +0.5)
+  tx: number; ty: number;
+  speed: number; // tiles per tick
+  sight: number;
+  leaveTick: number; // 0 while riding out
+  lastSight: number; // tile the sight was last drawn around
+}
+
+/** Archers guarding a spot on our own land. */
+export interface Post {
+  id: number;
+  owner: number;
+  tile: number;
+  troops: number;
 }
 
 export interface Rider {
@@ -91,6 +130,8 @@ export class Game {
   readonly buildings = new Map<number, Building>();
   attacks: Attack[] = [];
   riders: Rider[] = [];
+  scouts: Scout[] = [];
+  posts: Post[] = [];
   readonly knowledge = new Map<number, Knowledge>();
   readonly humanId: number;
   readonly humanIds: number[] = [];
@@ -99,6 +140,7 @@ export class Game {
   private reportSeq = 1;
   private attackSeq = 1;
   private riderSeq = 1;
+  private unitSeq = 1;
   private readonly cellsX: number;
   private readonly opts: GameOptions;
 
@@ -113,9 +155,9 @@ export class Game {
     const humans = opts.humans ?? (opts.human ? [{ name: 'Your realm', color: HUMAN_COLOR }] : []);
     for (const h of humans) this.humanIds.push(this.addPlayer(h.name, h.color, 'human'));
     this.humanId = this.humanIds.length ? this.humanIds[0] : -1;
-    for (const c of COUNTRIES.slice(0, opts.aiCountries ?? COUNTRIES.length)) {
+    for (const c of map.countries.slice(0, opts.aiCountries ?? map.countries.length)) {
       const id = this.addPlayer(c.name, c.color, 'country');
-      this.players[id].home = tileAtLatLon(map, c.lat, c.lon);
+      this.players[id].home = c.tile;
     }
     for (const p of this.players) if (p && p.kind !== 'tribe') this.knowledge.set(p.id, new Knowledge(p.id, map));
 
@@ -142,14 +184,18 @@ export class Game {
     this.players.push({
       id, name, color, kind, alive: true, spawned: false,
       troops: kind === 'tribe' ? TRIBE_START_TROOPS : START_TROOPS,
-      gold: kind === 'tribe' ? 0 : 500, tiles: 0, cities: 0, towers: 0, capital: -1, home: -1,
+      gold: kind === 'tribe' ? 0 : START_GOLD, tiles: 0, counts: NO_BUILDINGS(), era: 0, done: new Set(), research: null,
+      general: kind === 'country' ? generalFor(name) : undefined, capital: -1, home: -1,
       x0: 1e9, y0: 1e9, x1: -1, y1: -1, sightDirty: true,
     });
     return id;
   }
 
   playerInfo(): PlayerInfo[] {
-    return this.players.filter(Boolean).map((p) => ({ id: p.id, name: p.name, color: p.color, kind: p.kind }));
+    return this.players.filter(Boolean).map((p) => ({
+      id: p.id, name: p.name, color: p.color, kind: p.kind,
+      ...(p.general ? { general: p.general.name, tactic: p.general.tactic } : {}),
+    }));
   }
 
   /** Display name, as used in news ("Rome", "the Suebi", "you"). */
@@ -172,7 +218,7 @@ export class Game {
     p.capital = center;
     if (p.kind !== 'tribe' && this.owner[center] === p.id) {
       this.buildings.set(center, { type: 'city', owner: p.id });
-      p.cities++;
+      p.counts.city++;
     }
     p.sightDirty = true;
   }
@@ -180,11 +226,10 @@ export class Game {
   private startPlaying(): void {
     // Tribes settle their historical homes, if nobody is there yet.
     const taken: number[] = this.players.filter((p) => p && p.spawned).map((p) => p.capital);
-    const limit = this.opts.tribes ?? TRIBES.length;
+    const limit = this.opts.tribes ?? this.map.tribes.length;
     let colour = 0;
-    for (const [name, lat, lon] of TRIBES) {
+    for (const { name, tile: t } of this.map.tribes) {
       if (colour >= limit) break;
-      const t = tileAtLatLon(this.map, lat, lon, 4);
       if (t < 0 || this.owner[t] !== 0) continue;
       const near = taken.some((o) => this.map.dist(o, t) < (this.players[this.owner[o]]?.kind === 'tribe' ? 9 : 14));
       if (near) continue;
@@ -202,10 +247,21 @@ export class Game {
   handle(playerId: number, intent: Intent): void {
     const p = this.players[playerId];
     if (!p) return;
+    // Intents can come over the network: check every field before using it.
+    const tileOk = (t: unknown) => Number.isInteger(t) && (t as number) >= 0 && (t as number) < this.map.size;
+    if ('tile' in intent && !tileOk(intent.tile)) return;
+    if ('ratio' in intent && !(Number.isFinite(intent.ratio))) return;
+    if (intent.type === 'attack' && intent.unit !== undefined && !(intent.unit in UNITS)) return;
+    if (intent.type === 'build' && !(intent.building in p.counts)) return;
+    if (intent.type === 'research' && !(intent.item in RESEARCH)) return;
     switch (intent.type) {
       case 'spawn': return this.spawnHuman(p, intent.tile);
-      case 'attack': return this.startAttack(playerId, intent.tile, intent.ratio);
+      case 'attack': return this.startAttack(playerId, intent.tile, intent.ratio, intent.unit ?? 'infantry');
       case 'build': return this.build(playerId, intent.tile, intent.building);
+      case 'scout': return this.sendScouts(playerId, intent.tile);
+      case 'post': return this.postArchers(playerId, intent.tile, intent.ratio);
+      case 'recall': return this.recallPost(playerId, intent.post);
+      case 'research': return this.startResearch(playerId, intent.item);
     }
   }
 
@@ -268,23 +324,37 @@ export class Game {
     return -1;
   }
 
-  startAttack(attackerId: number, tile: number, ratio: number): void {
+  startAttack(attackerId: number, tile: number, ratio: number, unit: UnitType = 'infantry'): void {
     const p = this.players[attackerId];
     if (this.phase === 'spawn' || !p?.alive || !p.spawned) return;
+    if (unit === 'scouts') return this.sendScouts(attackerId, tile);
+    if (unit === 'archers') {
+      if (this.owner[tile] === attackerId) return this.postArchers(attackerId, tile, ratio);
+      p.toast = 'Archers guard our own land. Click near our border to post them.';
+      return;
+    }
     if (!this.map.isLand(tile)) { p.toast = 'Troops can only march on land.'; return; }
     const target = this.owner[tile];
-    if (target === attackerId) { p.toast = 'That land is already ours.'; return; }
+    if (target === attackerId) { p.toast = 'Our troops could not find an enemy there.'; return; }
+    if (!this.canUse(p, unit)) { p.toast = `Build ${UNITS[unit].needs === 'stables' ? 'stables' : 'a workshop'} first to train ${this.unitName(p, unit).toLowerCase()}.`; return; }
     const troops = Math.floor(p.troops * Math.min(1, Math.max(0.05, ratio)));
     if (troops < 1) { p.toast = 'Not enough troops.'; return; }
+    const gold = this.unitGold(unit, troops);
+    if (p.gold < gold) { p.toast = `Not enough gold: ${this.unitName(p, unit).toLowerCase()} cost ${Math.ceil(gold)} gold for ${troops} troops.`; return; }
 
-    const existing = this.attacks.find((a) => a.attacker === attackerId && a.target === target);
+    const existing = this.attacks.find((a) => a.attacker === attackerId && a.target === target && a.unit === unit);
     if (existing) {
       existing.troops += troops;
       existing.focus = tile;
+      existing.tipD = existing.tip >= 0 ? this.map.dist(existing.tip, tile) : Infinity;
       p.troops -= troops;
+      p.gold -= gold;
       return;
     }
-    const a: Attack = { id: this.attackSeq++, attacker: attackerId, target, troops, taken: 0, focus: tile, heap: new TileHeap() };
+    const a: Attack = {
+      id: this.attackSeq++, attacker: attackerId, target, troops, taken: 0, focus: tile, unit, tip: -1, tipD: Infinity,
+      heap: new TileHeap(),
+    };
     const w = this.map.width;
     for (let y = Math.max(0, p.y0); y <= Math.min(this.map.height - 1, p.y1); y++) {
       for (let x = Math.max(0, p.x0); x <= Math.min(w - 1, p.x1); x++) {
@@ -296,14 +366,19 @@ export class Game {
       }
     }
     if (a.heap.size === 0) {
-      p.toast = 'Our troops have no border with that land.';
+      p.toast = 'Our troops could not reach that land from our borders.';
       return;
     }
     p.troops -= troops;
+    p.gold -= gold;
     this.attacks.push(a);
   }
 
-  /** Which border tile a march takes next: tiles hugged by our land first, a bit of chance, and a pull toward where we clicked. */
+  /**
+   * Which border tile a march takes next. Spearhead marches (Cindy's pick, 13 Dec 2026): a strong
+   * pull toward the spot that was clicked, so each attack drives a column there; tiles hugged by our
+   * land and a little chance keep the column's sides tidy.
+   */
   private priority(a: Attack, t: number): number {
     const m = this.map, w = m.width, x = t % w, y = (t / w) | 0;
     let adj = 0;
@@ -311,16 +386,228 @@ export class Game {
       if (!dx && !dy) continue;
       const nx = x + dx, ny = y + dy;
       if (nx < 0 || ny < 0 || nx >= w || ny >= m.height) continue;
-      if (this.owner[ny * w + nx] === a.attacker) adj += dx && dy ? 0.7 : 1;
+      if (this.owner[ny * w + nx] === a.attacker) adj += dx && dy ? 0.35 : 0.5;
     }
-    return adj + this.rng.next() * 3 - m.dist(t, a.focus) * 0.04;
+    return adj + this.rng.next() * 1.5 - m.dist(t, a.focus) * SPEARHEAD_PULL;
+  }
+
+  // ---------------------------------------------------------------- troop types
+
+  canUse(p: Player, unit: UnitType): boolean {
+    const needs = UNITS[unit].needs;
+    return !needs || p.counts[needs] > 0;
+  }
+  unitName(p: Player, unit: UnitType): string {
+    return p.era >= 1 ? UNITS[unit].medieval : UNITS[unit].name;
+  }
+  unitGold(unit: UnitType, troops: number): number {
+    return (troops / 1000) * UNITS[unit].goldPer1000;
+  }
+  private unitSpeed(p: Player, unit: UnitType): number {
+    let s = unit === 'cavalry' && p.era >= 1 ? MEDIEVAL_CAVALRY_SPEED : UNITS[unit].speed;
+    if (p.general) s *= p.general.speed[unit] ?? 1;
+    return s;
+  }
+  /** Multiplies every troop the attacker loses per tile. */
+  private unitLoss(p: Player, unit: UnitType): number {
+    let l = UNITS[unit].loss;
+    if (unit === 'infantry' && p.era >= 1) l *= MEDIEVAL_INFANTRY_LOSS;
+    if (p.done.has('iron')) l *= IRON_LOSS;
+    return l;
+  }
+  private unitFort(p: Player, unit: UnitType): number {
+    return unit === 'siege' && p.era >= 1 ? MEDIEVAL_SIEGE_FORT : UNITS[unit].fort;
+  }
+
+  /** How much harder tile t is to take, from garrisons, cities, archer posts and rough ground. */
+  defenceAt(t: number, defender: number, unit: UnitType, attacker: Player): { mult: number; post: Post | null } {
+    const d = this.players[defender];
+    if (!d) return { mult: ROUGH.has(this.map.ground[t]) ? ROUGH_LOSS[unit] : 1, post: null }; // empty land
+    let fort = 1;
+    const walls = d.done.has('walls') ? WALLS_BONUS : 0;
+    const castles = d.done.has('castles');
+    const gr = GARRISON_RADIUS + (castles ? 3 : 0);
+    for (const [bt, b] of this.buildings) {
+      if (b.owner !== defender) continue;
+      if (b.type === 'garrison') {
+        if (this.map.dist(bt, t) <= gr) fort = Math.max(fort, GARRISON_DEFENCE + walls + (castles ? CASTLE_BONUS : 0));
+      } else if (b.type === 'city') {
+        if (this.map.dist(bt, t) <= CITY_RADIUS) fort = Math.max(fort, CITY_DEFENCE + walls);
+      }
+    }
+    let mult = 1 + (fort - 1) * this.unitFort(attacker, unit);
+    let post: Post | null = null;
+    for (const ps of this.posts) {
+      if (ps.owner !== defender || ps.troops <= 0) continue;
+      if (this.map.dist(ps.tile, t) <= this.postRadius(d)) { post = ps; break; }
+    }
+    if (post) mult *= this.postDefence(d);
+    if (ROUGH.has(this.map.ground[t])) mult *= ROUGH_LOSS[unit];
+    return { mult, post };
+  }
+  postRadius(p: Player): number {
+    return POST_RADIUS + (p.done.has('longbows') ? 2 : 0);
+  }
+  private postDefence(p: Player): number {
+    return (p.era >= 1 ? CROSSBOW_DEFENCE : POST_DEFENCE) + (p.done.has('longbows') ? LONGBOW_BONUS : 0);
+  }
+
+  // ---------------------------------------------------------------- archers and scouts
+
+  private postArchers(playerId: number, tile: number, ratio: number): void {
+    const p = this.players[playerId];
+    if (this.phase === 'spawn' || !p?.alive) return;
+    if (!this.map.isLand(tile) || this.owner[tile] !== playerId) { p.toast = 'Archers can only guard our own land.'; return; }
+    const troops = Math.floor(p.troops * Math.min(1, Math.max(0.01, ratio)));
+    const near = this.posts.find((x) => x.owner === playerId && this.map.dist(x.tile, tile) <= 3);
+    if (troops < (near ? 1 : MIN_POST_TROOPS)) { p.toast = `Archer posts need at least ${MIN_POST_TROOPS} troops.`; return; }
+    if (near) {
+      near.troops += troops;
+    } else {
+      if (this.posts.filter((x) => x.owner === playerId).length >= MAX_POSTS) {
+        p.toast = `We can hold ${MAX_POSTS} archer posts at most. Recall one first.`;
+        return;
+      }
+      this.posts.push({ id: this.unitSeq++, owner: playerId, tile, troops });
+    }
+    p.troops -= troops;
+  }
+
+  private recallPost(playerId: number, postId: number): void {
+    const p = this.players[playerId];
+    const ps = this.posts.find((x) => x.id === postId && x.owner === playerId);
+    if (!p || !ps) return;
+    p.troops += ps.troops;
+    this.removePost(ps);
+  }
+
+  private removePost(ps: Post): void {
+    this.posts = this.posts.filter((x) => x !== ps);
+  }
+
+  private sendScouts(playerId: number, tile: number): void {
+    const p = this.players[playerId];
+    if (this.phase === 'spawn' || !p?.alive || !p.spawned) return;
+    if (tile < 0 || tile >= this.map.size) return;
+    if (this.scouts.filter((s) => s.owner === playerId).length >= MAX_SCOUTS) { p.toast = `Our ${MAX_SCOUTS} scout parties are all out.`; return; }
+    if (p.gold < SCOUT_GOLD) { p.toast = `Scouts cost ${SCOUT_GOLD} gold.`; return; }
+    if (p.troops < SCOUT_TROOPS * 2) { p.toast = 'Not enough troops to spare for scouts.'; return; }
+    // They set off from our land nearest the target.
+    const tx = this.map.x(tile), ty = this.map.y(tile);
+    let from = p.capital, bestD = from >= 0 ? this.map.dist(from, tile) : Infinity;
+    const w = this.map.width;
+    for (let y = Math.max(0, p.y0); y <= Math.min(this.map.height - 1, p.y1); y += 2) {
+      for (let x = Math.max(0, p.x0); x <= Math.min(w - 1, p.x1); x += 2) {
+        const t = y * w + x;
+        if (this.owner[t] !== playerId) continue;
+        const d = Math.hypot(x - tx, y - ty);
+        if (d < bestD) { bestD = d; from = t; }
+      }
+    }
+    if (from < 0) return;
+    p.gold -= SCOUT_GOLD;
+    p.troops -= SCOUT_TROOPS;
+    const fast = p.era >= 1;
+    this.scouts.push({
+      id: this.unitSeq++, owner: playerId, x: this.map.x(from) + 0.5, y: this.map.y(from) + 0.5, tx: tx + 0.5, ty: ty + 0.5,
+      speed: (fast ? FAST_SCOUT_SPEED : SCOUT_SPEED) / TICKS_PER_SECOND, sight: fast ? FAST_SCOUT_SIGHT : SCOUT_SIGHT,
+      leaveTick: 0, lastSight: -1,
+    });
+    p.sightDirty = true;
+  }
+
+  private moveScouts(): void {
+    for (const s of [...this.scouts]) {
+      const p = this.players[s.owner];
+      if (!p.alive) { this.removeScout(s); continue; }
+      if (s.leaveTick === 0) {
+        const dx = s.tx - s.x, dy = s.ty - s.y, d = Math.hypot(dx, dy);
+        if (d <= s.speed) { s.x = s.tx; s.y = s.ty; s.leaveTick = this.tick + SCOUT_LINGER_TICKS; }
+        else { s.x += (dx / d) * s.speed; s.y += (dy / d) * s.speed; }
+      } else if (this.tick >= s.leaveTick) {
+        this.removeScout(s);
+        continue;
+      }
+      const t = this.map.tile(Math.min(this.map.width - 1, Math.floor(s.x)), Math.min(this.map.height - 1, Math.floor(s.y)));
+      // Scouts are weak at fighting: an enemy garrison or archer post catches them.
+      const catcher = this.catcherAt(t, s.owner);
+      if (catcher) {
+        const town = this.map.nearestTown(t);
+        this.report(s.owner, 'alarm', `Our scouts were caught near ${town} by ${this.displayName(catcher, s.owner)}.`, t, 0);
+        this.report(catcher, 'info', `We caught scouts from ${this.displayName(s.owner, catcher)} near ${town}.`, t, 0);
+        this.removeScout(s);
+        continue;
+      }
+      if ((this.tick + s.id) % SCOUT_SIGHT_EVERY === 0 && t !== s.lastSight) {
+        s.lastSight = t;
+        p.sightDirty = true;
+      }
+    }
+  }
+
+  private catcherAt(t: number, owner: number): number {
+    for (const [bt, b] of this.buildings) {
+      if (b.type === 'garrison' && b.owner !== owner && this.map.dist(bt, t) <= GARRISON_RADIUS * 0.6) return b.owner;
+    }
+    for (const ps of this.posts) {
+      if (ps.owner !== owner && this.map.dist(ps.tile, t) <= POST_RADIUS * 0.6) return ps.owner;
+    }
+    return 0;
+  }
+
+  private removeScout(s: Scout): void {
+    this.scouts = this.scouts.filter((x) => x !== s);
+    const p = this.players[s.owner];
+    p.sightDirty = true;
+  }
+
+  // ---------------------------------------------------------------- research
+
+  private startResearch(playerId: number, item: ResearchId): void {
+    const p = this.players[playerId];
+    if (this.phase === 'spawn' || !p?.alive || p.kind === 'tribe') return;
+    const r = RESEARCH[item];
+    if (!r) return;
+    if (p.research) { p.toast = `Our scholars are busy with ${RESEARCH[p.research.item].name}.`; return; }
+    if (p.done.has(item)) { p.toast = `We already know ${r.name}.`; return; }
+    if (r.era > p.era) { p.toast = 'Reach the medieval era first.'; return; }
+    if (p.gold < r.gold) { p.toast = `Not enough gold (${r.gold} needed).`; return; }
+    p.gold -= r.gold;
+    p.research = { item, startTick: this.tick, endTick: this.tick + r.seconds * TICKS_PER_SECOND };
+  }
+
+  private advanceResearch(p: Player): void {
+    const r = p.research;
+    if (!r || this.tick < r.endTick) return;
+    p.research = null;
+    p.done.add(r.item);
+    if (r.item === 'medieval') {
+      p.era = 1;
+      p.sightDirty = true; // watchtowers become signal towers
+      this.report(p.id, 'info', 'We enter the medieval era! Men-at-arms, crossbowmen, knights and trebuchets join us, and our watchtowers become signal towers.', p.capital, 0);
+    } else {
+      this.report(p.id, 'info', `Research done: ${RESEARCH[r.item].name}. ${RESEARCH[r.item].text}`, -1, 0);
+    }
+  }
+
+  /** The great powers' generals are announced once, at the start. */
+  private announceGenerals(): void {
+    const led = this.players.filter((p) => p && p.general).map((p) => `${p.general!.name} (${p.name})`);
+    if (!led.length) return;
+    const list = led.length > 1 ? `${led.slice(0, -1).join(', ')} and ${led[led.length - 1]}` : led[0];
+    for (const k of this.knowledge.values()) {
+      if (this.players[k.playerId].kind !== 'human') continue;
+      this.report(k.playerId, 'info', `Famous generals lead the great powers: ${list}. Click their land to learn how each one fights.`, -1, 0);
+    }
   }
 
   private build(playerId: number, tile: number, type: BuildingType): void {
     const p = this.players[playerId];
     if (this.phase === 'spawn' || !p?.alive) return;
     if (!this.map.isLand(tile) || this.owner[tile] !== playerId) { p.toast = 'Builders could not reach that spot.'; return; }
-    const cost = type === 'city' ? cityCost(p.cities) : towerCost(p.towers);
+    if (!(type in p.counts)) return;
+    if (ONE_ONLY.includes(type) && p.counts[type] > 0) { p.toast = `We already have ${type === 'stables' ? 'stables' : 'a workshop'}. One is enough.`; return; }
+    const cost = buildingCost(type, p.counts[type]);
     if (p.gold < cost) { p.toast = `Not enough gold (${Math.ceil(cost)} needed).`; return; }
     for (const [t] of this.buildings) {
       if (this.map.dist(t, tile) < BUILDING_GAP) { p.toast = 'Too close to another building.'; return; }
@@ -328,7 +615,8 @@ export class Game {
     p.gold -= cost;
     const b: Building = { type, owner: playerId };
     this.buildings.set(tile, b);
-    if (type === 'city') p.cities++; else { p.towers++; p.sightDirty = true; }
+    p.counts[type]++;
+    if (type === 'tower') p.sightDirty = true; // it sees from the next tick
     for (const k of this.knowledge.values()) {
       if (k.live[tile] || k.playerId === playerId) k.setBuilding(tile, b);
     }
@@ -339,7 +627,9 @@ export class Game {
   step(): void {
     if (this.phase !== 'playing' || this.paused) return;
     this.tick++;
+    if (this.tick === 1) this.announceGenerals();
     this.economy();
+    this.moveScouts();
     this.runAttacks();
     this.flushChanges();
     this.news();
@@ -353,14 +643,23 @@ export class Game {
   }
 
   private economy(): void {
+    const posted = new Map<number, number>();
+    for (const ps of this.posts) posted.set(ps.owner, (posted.get(ps.owner) ?? 0) + ps.troops);
     for (const p of this.players) {
       if (!p || !p.alive || !p.spawned) continue;
       const tribe = p.kind === 'tribe';
-      const cap = troopCap(p.tiles, p.cities, tribe);
-      if (p.troops > cap) p.troops -= (p.troops - cap) * 0.01;
-      else p.troops = Math.min(cap, p.troops + troopGrowth(p.troops, cap, tribe) / TICKS_PER_SECOND);
-      if (!tribe) p.gold += goldIncome(p.tiles, p.cities) / TICKS_PER_SECOND;
+      const cap = this.cap(p);
+      // Troops on guard at archer posts count toward the cap.
+      const held = p.troops + (posted.get(p.id) ?? 0);
+      if (held > cap) p.troops = Math.max(0, p.troops - (held - cap) * 0.01);
+      else p.troops = Math.min(cap, p.troops + troopGrowth(held, cap, tribe) / TICKS_PER_SECOND);
+      if (!tribe) p.gold += this.income(p) / TICKS_PER_SECOND;
+      if (p.research) this.advanceResearch(p);
     }
+  }
+
+  income(p: Player): number {
+    return goldIncome(p.tiles, p.counts.city, p.era >= 1 ? MEDIEVAL_GOLD : 1);
   }
 
   private runAttacks(): void {
@@ -368,25 +667,40 @@ export class Game {
       const att = this.players[a.attacker];
       if (!att.alive) { this.removeAttack(a); continue; }
       const def = a.target ? this.players[a.target] : null;
-      const speed = !def ? WILD_SPEED : def.kind === 'tribe' ? (WILD_SPEED + ENEMY_SPEED) / 2 : ENEMY_SPEED;
+      const speed = (!def ? WILD_SPEED : def.kind === 'tribe' ? (WILD_SPEED + ENEMY_SPEED) / 2 : ENEMY_SPEED) * this.unitSpeed(att, a.unit);
       const want = Math.min(MAX_TILES_PER_TICK, Math.max(1, Math.ceil(Math.sqrt(a.heap.size) * speed)));
+      const lossMult = this.unitLoss(att, a.unit);
       let got = 0, tries = want * 4, ended = false;
       while (got < want && tries-- > 0) {
         if (a.heap.size === 0) { ended = true; break; }
         const t = a.heap.pop();
         if (this.owner[t] !== a.target || !this.touches(t, a.attacker)) continue;
-        let cost = WILD_COST, defLoss = 0;
+        let cost = WILD_COST, defLoss = 0, post: Post | null = null;
         if (def) {
           const density = def.troops / Math.max(1, def.tiles);
-          cost = WILD_COST * 0.5 + density * ATTACK_LOSS * (def.kind === 'tribe' ? TRIBE_DEFENCE : 1);
+          const d = this.defenceAt(t, def.id, a.unit, att);
+          post = d.post;
+          cost = (WILD_COST * 0.5 + density * ATTACK_LOSS * (def.kind === 'tribe' ? TRIBE_DEFENCE : 1)) * d.mult;
           defLoss = density;
+        } else {
+          if (ROUGH.has(this.map.ground[t])) cost *= ROUGH_LOSS[a.unit];
         }
+        cost *= lossMult;
         if (a.troops < cost) { ended = true; break; }
         a.troops -= cost;
-        if (def) def.troops = Math.max(0, def.troops - defLoss);
+        if (post) {
+          // Archers on guard take the blow instead of the main army.
+          post.troops -= defLoss;
+          if (post.troops <= 0) {
+            this.report(post.owner, 'alarm', `Our archers near ${this.map.nearestTown(post.tile)} have fallen.`, post.tile, 0);
+            this.removePost(post);
+          }
+        } else if (def) def.troops = Math.max(0, def.troops - defLoss);
         this.claimTile(t, a.attacker);
         a.taken++;
         got++;
+        const dt = this.map.dist(t, a.focus);
+        if (dt < a.tipD) { a.tip = t; a.tipD = dt; }
         this.map.forNeighbors(t, (n) => {
           if (this.owner[n] === a.target) a.heap.push(n, this.priority(a, n));
         });
@@ -438,10 +752,27 @@ export class Game {
     if (b) {
       if (old) {
         const op = this.players[old];
-        if (b.type === 'city') op.cities--; else { op.towers--; op.sightDirty = true; }
+        op.counts[b.type]--;
+        if (b.type === 'tower') op.sightDirty = true;
+        if (b.type === 'city' && op.gold > 0) {
+          // Taking a city carries off part of its owner's treasury.
+          const loot = Math.floor(op.gold * CITY_PLUNDER);
+          op.gold -= loot;
+          np.gold += loot;
+        }
       }
       b.owner = newOwner;
-      if (b.type === 'city') np.cities++; else { np.towers++; np.sightDirty = true; }
+      np.counts[b.type]++;
+      if (b.type === 'tower') np.sightDirty = true;
+    }
+    if (old) {
+      for (const ps of this.posts) {
+        if (ps.tile === t && ps.owner === old) {
+          this.report(old, 'alarm', `Our archer post near ${this.map.nearestTown(t)} was overrun.`, t, 0);
+          this.removePost(ps);
+          break;
+        }
+      }
     }
     if (!old) return;
     const op = this.players[old];
@@ -451,6 +782,8 @@ export class Game {
       op.capital = -1;
       op.troops = 0;
       for (const a of this.attacks.filter((x) => x.attacker === old)) this.removeAttack(a);
+      this.posts = this.posts.filter((x) => x.owner !== old);
+      this.scouts = this.scouts.filter((x) => x.owner !== old);
       return;
     }
     if (op.capital === t) this.moveCapital(op, t);
@@ -484,7 +817,13 @@ export class Game {
   private sightSources(p: Player): { tile: number; radius: number }[] {
     const out: { tile: number; radius: number }[] = [];
     if (p.capital >= 0) out.push({ tile: p.capital, radius: CAPITAL_SIGHT });
-    for (const [t, b] of this.buildings) if (b.owner === p.id && b.type === 'tower') out.push({ tile: t, radius: TOWER_SIGHT });
+    const tower = p.era >= 1 ? SIGNAL_TOWER_SIGHT : TOWER_SIGHT;
+    for (const [t, b] of this.buildings) if (b.owner === p.id && b.type === 'tower') out.push({ tile: t, radius: tower });
+    for (const s of this.scouts) {
+      if (s.owner !== p.id) continue;
+      const t = this.map.tile(Math.min(this.map.width - 1, Math.floor(s.x)), Math.min(this.map.height - 1, Math.floor(s.y)));
+      out.push({ tile: t, radius: s.sight });
+    }
     return out;
   }
 
@@ -585,7 +924,16 @@ export class Game {
     const snapTiles = Int32Array.from(tiles);
     const snapOwners = new Uint16Array(snapTiles.length);
     for (let i = 0; i < snapTiles.length; i++) snapOwners[i] = this.owner[snapTiles[i]];
-    const travel = Math.max(1, Math.ceil((this.map.dist(origin, capital) / RIDER_SPEED) * TICKS_PER_SECOND));
+    const me = this.players[k.playerId];
+    let speed = RIDER_SPEED * Math.max(me.done.has('relays') ? RELAY_SPEED : 1, me.general?.riderSpeed ?? 1);
+    // Carrier pigeons: news from land near one of our cities flies home at once.
+    if (me.done.has('pigeons') && this.ownBuildingNear(me.id, 'city', origin, PIGEON_RANGE)) speed = Infinity;
+    // Signal towers: a short alarm reaches the capital at once; the rider still brings the details.
+    if (me.era >= 1 && speed !== Infinity && this.ownBuildingNear(me.id, 'tower', origin, SIGNAL_RANGE)) {
+      const who = [...lost.keys()].map((id) => this.displayName(id, me.id)).join(' and ');
+      this.report(me.id, 'tower', `Signal fire from near ${this.map.nearestTown(origin)}: ${who} attacking our land. A rider follows with details.`, origin, (this.tick - firstTick) / TICKS_PER_SECOND);
+    }
+    const travel = Math.max(1, Math.ceil((this.map.dist(origin, capital) / speed) * TICKS_PER_SECOND));
     this.riders.push({
       id: this.riderSeq++, owner: k.playerId, from: origin, to: capital, firstTick,
       departTick: this.tick, arriveTick: this.tick + travel, place: this.map.nearestTown(origin),
@@ -653,12 +1001,34 @@ export class Game {
 
   // ---------------------------------------------------------------- helpers for the AI
 
-  /** Counts of each kind for a player, as of now. */
-  costs(p: Player): { city: number; tower: number } {
-    return { city: cityCost(p.cities), tower: towerCost(p.towers) };
+  private ownBuildingNear(id: number, type: BuildingType, t: number, r: number): boolean {
+    for (const [bt, b] of this.buildings) if (b.owner === id && b.type === type && this.map.dist(bt, t) <= r) return true;
+    return false;
+  }
+
+  /** What the next building of each type costs a player. */
+  costs(p: Player): Record<BuildingType, number> {
+    const out = NO_BUILDINGS();
+    for (const k of Object.keys(out) as BuildingType[]) out[k] = buildingCost(k, p.counts[k]);
+    return out;
   }
   cap(p: Player): number {
-    return troopCap(p.tiles, p.cities, p.kind === 'tribe');
+    return troopCap(p.tiles, p.counts.city, p.kind === 'tribe', p.era >= 1 ? MEDIEVAL_CAP : 1);
+  }
+  /** Other players' marches whose head is inside this player's live sight. */
+  seenBy(k: Knowledge): SeenAttack[] {
+    const out: SeenAttack[] = [];
+    for (const a of this.attacks) {
+      if (a.attacker === k.playerId || a.tip < 0 || !k.live[a.tip]) continue;
+      out.push({ id: a.id, attacker: a.attacker, target: a.target, troops: Math.floor(a.troops), unit: a.unit, tip: a.tip });
+    }
+    return out;
+  }
+  postsOf(id: number): Post[] {
+    return this.posts.filter((x) => x.owner === id);
+  }
+  scoutsOf(id: number): Scout[] {
+    return this.scouts.filter((x) => x.owner === id);
   }
   attacksBy(id: number): Attack[] {
     return this.attacks.filter((a) => a.attacker === id);

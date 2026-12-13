@@ -68,6 +68,7 @@ describe('multiplayer fog of war', () => {
     expect(ref.counts.live).toBeGreaterThan(0);
     expect(ref.counts.march).toBeGreaterThan(0);
     expect(ref.counts.rider).toBeGreaterThan(0);
+    expect(ref.counts.seen).toBeGreaterThan(0); // enemy marches seen live were checked too
     expect(textsChecked.n).toBeGreaterThan(10);
     // The players really fought each other, so there was something to hide.
     expect(ref.counts.humanVsHuman).toBeGreaterThan(0);

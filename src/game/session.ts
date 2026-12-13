@@ -10,7 +10,12 @@ import { buildView } from './view';
 export class Session {
   game: Game | null = null;
   private sentPlayers = 0;
-  constructor(private readonly mapData: MapData) {}
+  constructor(private mapData: MapData) {}
+
+  /** Switches the map used by the next 'start' (the worker loads it first). */
+  useMap(data: MapData): void {
+    this.mapData = data;
+  }
 
   receive(msg: ClientMessage): InitMessage | null {
     switch (msg.type) {
@@ -48,11 +53,13 @@ export class Session {
 
 /** The view one player is allowed to receive this tick. */
 export function viewFor(g: Game, id: number): ViewMessage {
+  const k = g.knowledge.get(id)!;
   return buildView(
-    g.knowledge.get(id)!,
+    k,
     g.players[id],
     g.riders.filter((r) => r.owner === id),
     g.attacksBy(id),
     { tick: g.tick, phase: g.phase, paused: g.paused, result: g.result, you: id },
+    { scouts: g.scoutsOf(id), posts: g.postsOf(id), postRadius: g.postRadius(g.players[id]), seen: g.seenBy(k) },
   );
 }

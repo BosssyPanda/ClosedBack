@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { Lobby } from '../../server/lobby';
 import { parseClientMessage } from '../../server/validate';
 import { decodeFrame, encodeFrame } from '../../src/net/codec';
+import { NET_MAPS } from '../../src/net/maps';
 import { CODE_ALPHABET } from '../../src/net/protocol';
 import { FakeClient, makeMatch } from './harness';
 
@@ -56,7 +57,7 @@ describe('lobby', () => {
     await host.send({ type: 'settings', settings: { map: 'nowhere' } });
     expect(errors(host)).toContain('unknown_map');
     await host.send({ type: 'settings', settings: { maxPlayers: 99, fillAI: false } });
-    expect(ben.lastLobby().settings).toEqual({ map: 'europe', maxPlayers: 8, fillAI: false });
+    expect(ben.lastLobby().settings).toEqual({ map: NET_MAPS[0].id, maxPlayers: 8, fillAI: false });
     await host.send({ type: 'leave' });
     expect(ben.lastLobby().players).toEqual([expect.objectContaining({ name: 'Ben', host: true })]);
     await ben.send({ type: 'startMatch' });

@@ -1,5 +1,7 @@
 import { LAND } from '../game/map';
+import type { UnitType } from '../game/protocol';
 import { BaseLayers, buildBaseLayers, makeCanvas, Relief, RELIEF_SCALE } from './basemap';
+import { MapGL } from './mapgl';
 import type { Palette } from './palette';
 import type { ClientState } from './state';
 
@@ -24,8 +26,13 @@ const LABEL_FONT_PX = 100;
 /** Draws the atlas map: land, hill shading, territory, glowing borders, sea, mist, markers and names. */
 export class Renderer {
   readonly canvas: HTMLCanvasElement;
+  private overlay: HTMLCanvasElement;
   private ctx: CanvasRenderingContext2D;
   private base: BaseLayers;
+  /** The map drawn on the GPU (smooth at any zoom); null = the older 2D drawing. */
+  private glmap: MapGL | null;
+  private glUploaded = 0;
+  private cpuStale = true;
   // Tile-sized layers rebuilt from what the player knows.
   private terr: HTMLCanvasElement;
   private terrCtx: CanvasRenderingContext2D;
@@ -57,10 +64,14 @@ export class Renderer {
   flash: { tile: number; until: number } | null = null;
   private dpr = 1;
 
-  constructor(canvas: HTMLCanvasElement, private s: ClientState, private pal: Palette, relief: Relief | null) {
+  constructor(canvas: HTMLCanvasElement, overlay: HTMLCanvasElement, private s: ClientState, private pal: Palette, relief: Relief | null) {
     this.canvas = canvas;
-    this.ctx = canvas.getContext('2d')!;
     this.base = buildBaseLayers(s.map, pal, relief);
+    this.glmap = new URLSearchParams(location.search).has('map2d') ? null : MapGL.create(canvas, s, this.base, pal);
+    // Without WebGL the whole map is drawn in 2D on the overlay canvas (it sits on top; clicks
+    // still reach the map canvas below it).
+    this.overlay = overlay;
+    this.ctx = overlay.getContext('2d')!;
     INK = pal.ink;
     TOKEN = pal.token;
     const w = s.map.width, h = s.map.height;
@@ -82,8 +93,20 @@ export class Renderer {
 
   resize(): void {
     this.dpr = window.devicePixelRatio || 1;
-    this.canvas.width = Math.round(window.innerWidth * this.dpr);
-    this.canvas.height = Math.round(window.innerHeight * this.dpr);
+    for (const c of new Set([this.canvas, this.overlay])) {
+      c.width = Math.round(window.innerWidth * this.dpr);
+      c.height = Math.round(window.innerHeight * this.dpr);
+    }
+  }
+
+  /** Frees the GPU textures before a new map's renderer takes the canvas. */
+  destroy(): void {
+    this.glmap?.destroy();
+    this.glmap = null;
+  }
+
+  get usesGpu(): boolean {
+    return this.glmap !== null;
   }
 
   fit(): void {
@@ -366,25 +389,47 @@ export class Renderer {
 
   draw(): void {
     const s = this.s, ctx = this.ctx, cam = this.cam, pal = this.pal;
-    if (s.territoryDirty || performance.now() - this.lastPaint > 1000) this.paintTerritory();
     const W = window.innerWidth, H = window.innerHeight;
-    ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
-    ctx.fillStyle = `rgb(${pal.seaDeep.join(',')})`;
-    ctx.fillRect(0, 0, W, H);
     const ox = W / 2 - cam.x * cam.zoom, oy = H / 2 - cam.y * cam.zoom;
     const mw = s.map.width * cam.zoom, mh = s.map.height * cam.zoom;
-    ctx.imageSmoothingEnabled = true;
-    ctx.drawImage(this.base.paper, ox, oy, mw, mh);
-    ctx.drawImage(this.terr, ox, oy, mw, mh);
-    ctx.globalCompositeOperation = 'soft-light';
-    ctx.drawImage(this.base.shade, ox, oy, mw, mh);
-    ctx.globalCompositeOperation = 'source-over';
-    ctx.drawImage(this.glow, ox, oy, mw, mh);
-    ctx.drawImage(this.base.sea, ox, oy, mw, mh);
-    ctx.globalAlpha = 0.9;
-    ctx.drawImage(this.mist, ox, oy, mw, mh);
-    ctx.globalAlpha = 1;
-    this.fadeEdges(ox, oy, mw, mh);
+    const nowMs = performance.now();
+    if (this.glmap) {
+      // The GPU gets every change at once (at most 15 times a second); names, news ages and the
+      // minimap are worked out on the CPU a few times a second.
+      if (s.territoryDirty && nowMs - this.glUploaded > 66) {
+        this.glmap.upload();
+        this.glUploaded = nowMs;
+        s.territoryDirty = false;
+        this.cpuStale = true;
+      }
+      if ((this.cpuStale && nowMs - this.lastPaint > 250) || nowMs - this.lastPaint > 1000) {
+        const dirty = s.territoryDirty;
+        this.paintTerritory();
+        s.territoryDirty = dirty;
+        this.cpuStale = false;
+      }
+      this.glmap.draw(cam, W, H, this.dpr);
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.clearRect(0, 0, this.overlay.width, this.overlay.height);
+      ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+    } else {
+      if (s.territoryDirty || nowMs - this.lastPaint > 1000) this.paintTerritory();
+      ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+      ctx.fillStyle = `rgb(${pal.seaDeep.join(',')})`;
+      ctx.fillRect(0, 0, W, H);
+      ctx.imageSmoothingEnabled = true;
+      ctx.drawImage(this.base.paper, ox, oy, mw, mh);
+      ctx.drawImage(this.terr, ox, oy, mw, mh);
+      ctx.globalCompositeOperation = 'soft-light';
+      ctx.drawImage(this.base.shade, ox, oy, mw, mh);
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.drawImage(this.glow, ox, oy, mw, mh);
+      ctx.drawImage(this.base.sea, ox, oy, mw, mh);
+      ctx.globalAlpha = 0.9;
+      ctx.drawImage(this.mist, ox, oy, mw, mh);
+      ctx.globalAlpha = 1;
+      this.fadeEdges(ox, oy, mw, mh);
+    }
 
     const toS = (x: number, y: number): [number, number] => [ox + x * cam.zoom, oy + y * cam.zoom];
     const tileS = (t: number) => toS(s.map.x(t) + 0.5, s.map.y(t) + 0.5);
@@ -425,15 +470,82 @@ export class Renderer {
     // Names of realms, curved along their land.
     this.drawLabels(ox, oy);
 
+    // Our garrisons' guarded ground, when zoomed in enough to matter.
+    if (cam.zoom >= 3 && s.me) {
+      ctx.save();
+      ctx.setLineDash([3, 5]);
+      ctx.lineWidth = 1.2;
+      ctx.strokeStyle = 'rgba(255,238,200,0.45)';
+      for (const b of s.buildings) {
+        if (b.type !== 'garrison' || b.owner !== s.you) continue;
+        const [x, y] = tileS(b.tile);
+        ctx.beginPath();
+        ctx.arc(x, y, (s.me.done.includes('castles') ? 10 : 7) * cam.zoom, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
     // Buildings.
     for (const b of s.buildings) {
       const [x, y] = tileS(b.tile);
       if (x < -20 || y < -20 || x > W + 20 || y > H + 20) continue;
       const p = s.players.get(b.owner);
       const col = p ? p.color : '#888';
-      const size = Math.max(8, Math.min(17, cam.zoom * 2.4));
+      const size = Math.max(9, Math.min(18, cam.zoom * 2.4));
       if (b.type === 'tower') drawTower(ctx, x, y, size, col);
+      else if (b.type === 'garrison') drawGarrison(ctx, x, y, size, col);
+      else if (b.type === 'stables') drawStables(ctx, x, y, size, col);
+      else if (b.type === 'workshop') drawWorkshop(ctx, x, y, size, col);
       else drawCity(ctx, x, y, size, col);
+    }
+
+    // Archer posts: the ground they guard, and how many archers stand there.
+    const myColor = s.players.get(s.you)?.color ?? pal.human;
+    if (s.me) for (const post of s.me.posts) {
+      const [x, y] = tileS(post.tile);
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(x, y, post.radius * cam.zoom, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(255,206,92,0.10)';
+      ctx.fill();
+      ctx.setLineDash([5, 4]);
+      ctx.lineWidth = 1.6;
+      ctx.strokeStyle = 'rgba(255,206,92,0.8)';
+      ctx.stroke();
+      ctx.restore();
+      drawBadge(ctx, x, y, myColor, 'archers', formatTroops(post.troops));
+    }
+
+    // Our scouts and what they can see.
+    if (s.me) for (const sc of s.me.scouts) {
+      const [x, y] = toS(sc.x, sc.y);
+      ctx.save();
+      ctx.setLineDash([2, 5]);
+      ctx.lineWidth = 1.2;
+      ctx.strokeStyle = 'rgba(250,240,214,0.7)';
+      ctx.beginPath();
+      ctx.arc(x, y, sc.sight * cam.zoom, 0, Math.PI * 2);
+      ctx.stroke();
+      if (!sc.leaveTick) {
+        const [tx, ty] = toS(sc.targetX, sc.targetY);
+        ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(tx, ty); ctx.stroke();
+      }
+      ctx.restore();
+      drawBadge(ctx, x, y, myColor, 'scouts', '');
+    }
+
+    // Marches: a banner at the head of each column, with where it is heading.
+    if (s.me) for (const a of s.me.attacks) {
+      if (a.tip < 0) continue;
+      const [x, y] = tileS(a.tip);
+      const [fx, fy] = tileS(a.focus);
+      if (Math.hypot(fx - x, fy - y) > 14) drawArrow(ctx, x, y, fx, fy, 'rgba(255,238,200,0.75)');
+      drawBanner(ctx, x, y, myColor, a.unit, formatTroops(a.troops));
+    }
+    for (const a of s.seen) {
+      const [x, y] = tileS(a.tip);
+      drawBanner(ctx, x, y, s.players.get(a.attacker)?.color ?? '#888', a.unit, formatTroops(a.troops));
     }
     // Our capital.
     if (s.me && s.me.capital >= 0) {
@@ -456,16 +568,18 @@ export class Renderer {
       drawRider(ctx, x, y, Math.atan2(y1 - y0, x1 - x0), s.players.get(s.you)?.color ?? pal.human);
     }
 
-    // Hover and flash rings.
+    // Hover ring.
     if (this.hover >= 0) {
       const [x, y] = tileS(this.hover);
-      const r = Math.max(4, cam.zoom * 0.8);
-      ctx.lineWidth = 3;
-      ctx.strokeStyle = 'rgba(20,16,12,0.45)';
-      ctx.strokeRect(x - r, y - r, r * 2, r * 2);
-      ctx.lineWidth = 1.4;
+      const r = Math.max(6, cam.zoom * 1.1);
+      ctx.beginPath();
+      ctx.arc(x, y, r, 0, Math.PI * 2);
+      ctx.lineWidth = 3.2;
+      ctx.strokeStyle = 'rgba(20,16,12,0.4)';
+      ctx.stroke();
+      ctx.lineWidth = 1.5;
       ctx.strokeStyle = 'rgba(250,240,214,0.95)';
-      ctx.strokeRect(x - r, y - r, r * 2, r * 2);
+      ctx.stroke();
     }
     if (this.flash && performance.now() < this.flash.until) {
       const [x, y] = tileS(this.flash.tile);
@@ -683,6 +797,192 @@ function drawRider(ctx: CanvasRenderingContext2D, x: number, y: number, angle: n
   ctx.fillStyle = flag;
   ctx.beginPath();
   ctx.moveTo(-3, -8); ctx.lineTo(-6.5, -7); ctx.lineTo(-2.7, -5.8);
+  ctx.fill();
+  ctx.restore();
+}
+
+function formatTroops(n: number): string {
+  if (n >= 10000) return `${Math.round(n / 1000)}k`;
+  if (n >= 1000) return `${(n / 1000).toFixed(1)}k`;
+  return String(Math.round(n));
+}
+
+/** A shield: garrison. */
+function drawGarrison(ctx: CanvasRenderingContext2D, x: number, y: number, s: number, col: string): void {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.fillStyle = col;
+  ctx.strokeStyle = INK;
+  ctx.lineWidth = 1.3;
+  ctx.beginPath();
+  ctx.moveTo(-s * 0.45, -s * 0.45);
+  ctx.lineTo(s * 0.45, -s * 0.45);
+  ctx.lineTo(s * 0.45, 0);
+  ctx.quadraticCurveTo(s * 0.4, s * 0.38, 0, s * 0.55);
+  ctx.quadraticCurveTo(-s * 0.4, s * 0.38, -s * 0.45, 0);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+  ctx.strokeStyle = 'rgba(255,248,230,0.85)';
+  ctx.beginPath();
+  ctx.moveTo(0, -s * 0.3); ctx.lineTo(0, s * 0.35);
+  ctx.moveTo(-s * 0.28, -s * 0.08); ctx.lineTo(s * 0.28, -s * 0.08);
+  ctx.stroke();
+  ctx.restore();
+}
+
+/** A horseshoe: stables. */
+function drawStables(ctx: CanvasRenderingContext2D, x: number, y: number, s: number, col: string): void {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.lineCap = 'round';
+  ctx.strokeStyle = INK;
+  ctx.lineWidth = s * 0.34;
+  ctx.beginPath();
+  ctx.arc(0, -s * 0.05, s * 0.32, Math.PI * 0.85, Math.PI * 2.15);
+  ctx.stroke();
+  ctx.strokeStyle = col;
+  ctx.lineWidth = s * 0.2;
+  ctx.stroke();
+  ctx.restore();
+}
+
+/** A small trebuchet frame: workshop. */
+function drawWorkshop(ctx: CanvasRenderingContext2D, x: number, y: number, s: number, col: string): void {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.fillStyle = col;
+  ctx.strokeStyle = INK;
+  ctx.lineWidth = 1.3;
+  ctx.beginPath();
+  ctx.moveTo(-s * 0.5, s * 0.4);
+  ctx.lineTo(0, -s * 0.35);
+  ctx.lineTo(s * 0.5, s * 0.4);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(-s * 0.55, -s * 0.5);
+  ctx.lineTo(s * 0.35, -s * 0.15);
+  ctx.lineWidth = 2;
+  ctx.stroke();
+  ctx.restore();
+}
+
+/** A tiny emblem per troop type, drawn in a circle of radius r. */
+function drawUnitGlyph(ctx: CanvasRenderingContext2D, unit: UnitType, r: number): void {
+  ctx.save();
+  ctx.strokeStyle = INK;
+  ctx.fillStyle = INK;
+  ctx.lineWidth = Math.max(1.2, r * 0.18);
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.beginPath();
+  switch (unit) {
+    case 'infantry': // sword
+      ctx.moveTo(-r * 0.5, r * 0.5); ctx.lineTo(r * 0.5, -r * 0.5);
+      ctx.moveTo(-r * 0.45, r * 0.1); ctx.lineTo(-r * 0.1, r * 0.45);
+      ctx.stroke();
+      break;
+    case 'cavalry': // horse head
+      ctx.moveTo(-r * 0.35, r * 0.55); ctx.lineTo(-r * 0.2, -r * 0.2); ctx.lineTo(r * 0.1, -r * 0.55);
+      ctx.lineTo(r * 0.55, -r * 0.05); ctx.lineTo(r * 0.3, r * 0.1); ctx.lineTo(r * 0.05, -r * 0.05); ctx.lineTo(r * 0.2, r * 0.55);
+      ctx.closePath();
+      ctx.fill();
+      break;
+    case 'siege': // wheel
+      ctx.arc(0, 0, r * 0.5, 0, Math.PI * 2);
+      ctx.moveTo(-r * 0.5, 0); ctx.lineTo(r * 0.5, 0); ctx.moveTo(0, -r * 0.5); ctx.lineTo(0, r * 0.5);
+      ctx.stroke();
+      break;
+    case 'archers': // bow and arrow
+      ctx.arc(-r * 0.15, 0, r * 0.55, -Math.PI * 0.4, Math.PI * 0.4);
+      ctx.moveTo(-r * 0.55, 0); ctx.lineTo(r * 0.55, 0);
+      ctx.stroke();
+      break;
+    case 'scouts': // eye
+      ctx.moveTo(-r * 0.6, 0); ctx.quadraticCurveTo(0, -r * 0.6, r * 0.6, 0); ctx.quadraticCurveTo(0, r * 0.6, -r * 0.6, 0);
+      ctx.stroke();
+      ctx.beginPath(); ctx.arc(0, 0, r * 0.2, 0, Math.PI * 2); ctx.fill();
+      break;
+  }
+  ctx.restore();
+}
+
+/** A round token with a troop emblem, and an optional count under it. */
+function drawBadge(ctx: CanvasRenderingContext2D, x: number, y: number, col: string, unit: UnitType, text: string): void {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.beginPath();
+  ctx.arc(0, 0, 10, 0, Math.PI * 2);
+  ctx.fillStyle = TOKEN;
+  ctx.fill();
+  ctx.lineWidth = 2.2;
+  ctx.strokeStyle = col;
+  ctx.stroke();
+  drawUnitGlyph(ctx, unit, 8);
+  if (text) pill(ctx, 0, 17, text, col);
+  ctx.restore();
+}
+
+/** A flag on a pole at the head of a march, with the troops still marching. */
+function drawBanner(ctx: CanvasRenderingContext2D, x: number, y: number, col: string, unit: UnitType, text: string): void {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.strokeStyle = INK;
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(0, 4); ctx.lineTo(0, -30);
+  ctx.stroke();
+  ctx.beginPath(); // swallow-tail flag
+  ctx.moveTo(0, -30); ctx.lineTo(24, -30); ctx.lineTo(19, -22); ctx.lineTo(24, -14); ctx.lineTo(0, -14);
+  ctx.closePath();
+  ctx.fillStyle = col;
+  ctx.fill();
+  ctx.lineWidth = 1.3;
+  ctx.stroke();
+  ctx.translate(9.5, -22);
+  ctx.beginPath();
+  ctx.arc(0, 0, 6.2, 0, Math.PI * 2);
+  ctx.fillStyle = TOKEN;
+  ctx.fill();
+  drawUnitGlyph(ctx, unit, 5.5);
+  ctx.restore();
+  pill(ctx, x, y + 13, text, col);
+}
+
+function pill(ctx: CanvasRenderingContext2D, x: number, y: number, text: string, col: string): void {
+  ctx.save();
+  ctx.font = '700 12px "Alegreya Sans", sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  const w = ctx.measureText(text).width + 10;
+  ctx.beginPath();
+  ctx.roundRect(x - w / 2, y - 8, w, 16, 8);
+  ctx.fillStyle = 'rgba(24,31,40,0.9)';
+  ctx.fill();
+  ctx.lineWidth = 1.2;
+  ctx.strokeStyle = col;
+  ctx.stroke();
+  ctx.fillStyle = '#f3ecdc';
+  ctx.fillText(text, x, y + 0.5);
+  ctx.restore();
+}
+
+function drawArrow(ctx: CanvasRenderingContext2D, x0: number, y0: number, x1: number, y1: number, col: string): void {
+  const a = Math.atan2(y1 - y0, x1 - x0);
+  ctx.save();
+  ctx.strokeStyle = col;
+  ctx.lineWidth = 1.6;
+  ctx.setLineDash([5, 5]);
+  ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.fillStyle = col;
+  ctx.beginPath();
+  ctx.moveTo(x1, y1);
+  ctx.lineTo(x1 - Math.cos(a - 0.4) * 9, y1 - Math.sin(a - 0.4) * 9);
+  ctx.lineTo(x1 - Math.cos(a + 0.4) * 9, y1 - Math.sin(a + 0.4) * 9);
+  ctx.closePath();
   ctx.fill();
   ctx.restore();
 }

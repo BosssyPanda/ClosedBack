@@ -1,18 +1,14 @@
-/**
- * Maps a multiplayer room can use. The maps work adds a registry in src/map/index.ts
- * (MAPS + loadMap); until then this lists the Europe test map with the same shape.
- */
+/** Maps a multiplayer room can use: the same list and loader the solo map picker uses. */
 import type { MapData } from '../game/map';
-import { COUNTRIES } from '../game/setup';
-import { EUROPE } from '../map';
+import { MAPS, loadMap } from '../map';
 
-export const NET_MAPS: { id: string; name: string }[] = [{ id: 'europe', name: 'Ancient Europe' }];
+export const NET_MAPS: { id: string; name: string }[] = MAPS.map((m) => ({ id: m.id, name: m.name }));
 
 export async function loadNetMap(id: string): Promise<MapData | null> {
-  return id === 'europe' ? EUROPE : null;
+  return MAPS.some((m) => m.id === id) ? loadMap(id) : null;
 }
 
 /** How many AI countries a map can field. */
-export function aiCountriesFor(_id: string): number {
-  return COUNTRIES.length;
+export function aiCountriesFor(id: string): number {
+  return MAPS.find((m) => m.id === id)?.countries.length ?? 0;
 }
