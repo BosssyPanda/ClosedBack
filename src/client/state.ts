@@ -29,6 +29,8 @@ export class ClientState {
   phase: ViewMessage['phase'] = 'spawn';
   paused = false;
   result: ViewMessage['result'];
+  /** Tick when the match clock runs out (World map), or undefined. */
+  endTick: number | undefined;
   territoryDirty = true;
   knownTiles = 0;
 
@@ -81,6 +83,7 @@ export class ClientState {
     this.phase = v.phase;
     this.paused = v.paused;
     this.result = v.result;
+    this.endTick = v.endTick;
     this.reports.push(...v.reports);
     if (this.reports.length > 80) this.reports.splice(0, this.reports.length - 80);
     return v.reports;

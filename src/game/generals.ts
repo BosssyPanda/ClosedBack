@@ -49,7 +49,7 @@ export const GENERALS: Record<string, General> = {
   },
   Mongols: {
     name: 'Genghis Khan',
-    tactic: 'Relay riders bring his news faster; lightning cavalry raids and fake retreats.',
+    tactic: 'Relay riders bring his news faster; lightning cavalry raids on several fronts at once.',
     signature: 'raids', boldness: 0.45, send: 0.25, speed: { cavalry: 1.25 }, riderSpeed: 1.8,
     garrisons: 0.3, scoutEvery: 30, favourite: 'cavalry',
   },

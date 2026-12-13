@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { Game, Player } from '../src/game/game';
 import {
-  CROSSBOW_DEFENCE, GARRISON_DEFENCE, POST_DEFENCE, RESEARCH, ROUGH_LOSS, SCOUT_LINGER_TICKS, SIGNAL_TOWER_SIGHT, TOWER_SIGHT,
+  CROSSBOW_DEFENCE, GARRISON_DEFENCE, MATCH_MINUTES, POST_DEFENCE, RESEARCH, ROUGH_LOSS, SCOUT_LINGER_TICKS, SIGNAL_TOWER_SIGHT, TOWER_SIGHT,
   UNITS, buildingCost,
 } from '../src/game/config';
 import { GROUND } from '../src/game/map';
@@ -205,6 +205,13 @@ describe('research', () => {
     me.gold = 1e5;
     g.handle(HUMAN, { type: 'research', item: 'castles' });
     expect(me.research).toBeNull(); // medieval upgrades need the medieval era
+    // The era opens late in the match (around minute 8, done around minute 10).
+    g.handle(HUMAN, { type: 'research', item: 'medieval' });
+    expect(me.research).toBeNull();
+    expect(me.toast).toMatch(/minute 8/);
+    expect(RESEARCH.medieval.after! * 60 + RESEARCH.medieval.seconds).toBeGreaterThanOrEqual(9 * 60);
+    expect(RESEARCH.medieval.after! * 60 + RESEARCH.medieval.seconds).toBeLessThanOrEqual(11 * 60);
+    g.tick = RESEARCH.medieval.after! * 600; // skip ahead to when the era opens
     g.handle(HUMAN, { type: 'research', item: 'medieval' });
     expect(me.research?.item).toBe('medieval');
     expect(1e5 - me.gold).toBe(RESEARCH.medieval.gold);
@@ -271,13 +278,13 @@ describe('generals', () => {
     const g = new Game(map, { seed: 12, human: false });
     const used = new Map<string, Set<UnitType>>();
     const orig = g.startAttack.bind(g);
-    g.startAttack = (id, tile, ratio, unit = 'infantry') => {
+    g.startAttack = (id, tile, ratio, unit = 'infantry', expect) => {
       const p = g.players[id];
       if (p.kind === 'country') {
         if (!used.has(p.name)) used.set(p.name, new Set());
         used.get(p.name)!.add(unit);
       }
-      orig(id, tile, ratio, unit);
+      orig(id, tile, ratio, unit, expect);
     };
     run(g, 6000); // 10 minutes
     const by = (name: string) => g.players.find((p) => p && p.name === name)!;
@@ -333,6 +340,80 @@ describe('ground', () => {
   });
 });
 
+describe('match clock', () => {
+  it('World matches have a 20 to 30 minute clock; Europe has none', () => {
+    expect(MATCH_MINUTES.world).toBeGreaterThanOrEqual(20);
+    expect(MATCH_MINUTES.world).toBeLessThanOrEqual(30);
+    expect(new Game(map, { seed: 1, human: true }).endTick).toBe(-1);
+  });
+
+  it('when time runs out the biggest realm wins, after a warning, and people can play on', () => {
+    const g = new Game(map, { seed: 23, human: true, minutes: 1.5 });
+    g.handle(HUMAN, { type: 'spawn', tile: at(47, 2) });
+    expect(g.endTick).toBe(900);
+    run(g, 300);
+    expect(g.knowledge.get(HUMAN)!.allReports.some((r) => r.text.startsWith('One minute left'))).toBe(true);
+    expect(viewFor(g, HUMAN).endTick).toBe(900);
+    run(g, 700);
+    expect(g.phase).toBe('ended');
+    expect(g.tick).toBe(900);
+    expect(g.result?.reason).toBe('time');
+    const biggest = g.players.filter((p) => p && p.alive).sort((a, b) => b.tiles - a.tiles)[0];
+    expect(g.result?.winner).toBe(biggest.id);
+    expect(viewFor(g, HUMAN).result?.reason).toBe('time');
+    // Anyone still standing may play on after the clock, winner or not.
+    g.keepPlaying(HUMAN);
+    expect(g.phase).toBe('playing');
+    run(g, 10);
+    expect(g.tick).toBe(910);
+  });
+});
+
+describe('orders', () => {
+  it('a second click with the same troops turns the march toward the new spot', () => {
+    const { g, me } = solo(21);
+    run(g, 5);
+    const cx = map.x(me.capital), cy = map.y(me.capital);
+    const wildAt = (dx: number) => {
+      for (let d = dx; Math.abs(d) > 8; d -= Math.sign(dx)) {
+        const t = map.tile(cx + d, cy);
+        if (map.isLand(t) && g.owner[t] === 0) return t;
+      }
+      return -1;
+    };
+    const east = wildAt(40), west = wildAt(-40);
+    expect(east).toBeGreaterThanOrEqual(0);
+    expect(west).toBeGreaterThanOrEqual(0);
+    g.handle(HUMAN, { type: 'attack', tile: east, ratio: 0.5, expect: 0 });
+    run(g, 10);
+    g.handle(HUMAN, { type: 'attack', tile: west, ratio: 0.2, expect: 0 });
+    const a = g.attacksBy(HUMAN);
+    expect(a.length).toBe(1);
+    expect(a[0].focus).toBe(west);
+    let westTaken = 0;
+    const orig = g.claimTile.bind(g);
+    g.claimTile = (t, o) => { if (o === HUMAN && map.x(t) < cx - 4) westTaken++; orig(t, o); };
+    run(g, 40);
+    expect(westTaken).toBeGreaterThan(50);
+  });
+
+  it('an order goes against the owner the player saw, never one it could not know about', () => {
+    const { g, me } = solo(22);
+    run(g, 5);
+    // A country tile, while our screen says the land there is empty.
+    const rome = g.players.find((p) => p && p.name === 'Rome')!;
+    let romeTile = -1;
+    for (let t = 0; t < map.size && romeTile < 0; t++) if (g.owner[t] === rome.id) romeTile = t;
+    const troops = me.troops;
+    g.handle(HUMAN, { type: 'attack', tile: romeTile, ratio: 0.5, expect: 0 });
+    for (const a of g.attacksBy(HUMAN)) expect(a.target).toBe(0); // settles empty land, never marches on Rome
+    // And an order against a country we believe is there goes against that country only.
+    g.handle(HUMAN, { type: 'attack', tile: romeTile, ratio: 0.5, expect: rome.id });
+    expect(g.attacksBy(HUMAN).some((a) => a.target !== 0 && a.target !== rome.id)).toBe(false);
+    expect(me.troops).toBeLessThan(troops);
+  });
+});
+
 describe('intents from the network', () => {
   it('bad troop types, buildings, research and tiles are ignored without breaking the game', () => {
     const { g } = solo(11);
@@ -363,17 +444,27 @@ describe('intents from the network', () => {
     expect(g.players[HUMAN].research).toBeNull();
   });
 
-  it('countries leave a new player alone during the peace at the start', () => {
-    const g = new Game(map, { seed: 13, human: true });
-    // Start right next to Rome's border zone, the worst place to be.
-    g.handle(HUMAN, { type: 'spawn', tile: at(44.3, 11.0) });
-    const attacked = new Set<number>();
-    const orig = g.startAttack.bind(g);
-    g.startAttack = (id, tile, ratio, unit) => {
-      if (id !== HUMAN && g.owner[tile] === HUMAN && g.tick < 1200) attacked.add(id);
-      orig(id, tile, ratio, unit);
-    };
-    run(g, 1190);
-    expect([...attacked]).toEqual([]);
+  it('countries leave a new player alone during the peace at the start, even with old news', () => {
+    // Starts next to Rome and next to Britannia, the worst places to be (the playtest saw
+    // Britannia break the peace in 3 of 8 matches, by marching on land it thought was empty).
+    for (const [seed, lat, lon] of [[13, 44.3, 11.0], [14, 49.3, 0.2], [15, 50.8, 2.4], [16, 44.3, 11.0], [17, 49.3, 0.2], [18, 43.5, 4.5]]) {
+      const g = new Game(map, { seed, human: true });
+      g.handle(HUMAN, { type: 'spawn', tile: at(lat, lon) });
+      const lost: string[] = [];
+      const orig = g.claimTile.bind(g);
+      g.claimTile = (t, newOwner) => {
+        if (g.owner[t] === HUMAN && newOwner !== HUMAN && g.players[newOwner]?.kind !== 'human') lost.push(`${g.players[newOwner].name} at ${g.tick}`);
+        orig(t, newOwner);
+      };
+      // We keep growing toward them, like a busy player.
+      for (let i = 0; i < 1195; i++) {
+        if (i % 25 === 3 && !g.attacksBy(HUMAN).length) {
+          const t = borderTileOf(g, g.players[HUMAN], 'wild');
+          if (t >= 0) g.handle(HUMAN, { type: 'attack', tile: t, ratio: 0.4, expect: 0 });
+        }
+        g.step();
+      }
+      expect(lost.slice(0, 3), `seed ${seed}`).toEqual([]);
+    }
   });
 });

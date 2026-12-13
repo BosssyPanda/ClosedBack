@@ -5,9 +5,9 @@ import {
   MEDIEVAL_INFANTRY_LOSS, MEDIEVAL_SIEGE_FORT, MIN_POST_TROOPS, MIN_SPAWN_GAP, NEWS_CELL, NOTICE_TICKS, ONE_ONLY,
   PIGEON_RANGE, POST_DEFENCE, POST_RADIUS, RELAY_SPEED, RESEARCH, RIDER_COOLDOWN_TICKS, RIDER_SIGHT, RIDER_SPEED,
   HELD_LAND_SPEED, ROUGH_LOSS, SCOUT_GOLD, SCOUT_LINGER_TICKS, SCOUT_SIGHT, SCOUT_SIGHT_EVERY, SCOUT_SPEED, SCOUT_TROOPS, SIGNAL_RANGE,
-  SIGNAL_TOWER_SIGHT, SPAWN_RADIUS, SPEARHEAD_PULL, START_GOLD, START_TROOPS, TICKS_PER_SECOND,
+  PEACE_SECONDS, SIGNAL_TOWER_SIGHT, SPAWN_RADIUS, SPEARHEAD_PULL, START_GOLD, START_TROOPS, TICKS_PER_SECOND,
   TOWER_ALARM_COOLDOWN_TICKS, TOWER_SIGHT, TRIBE_DEFENCE, TRIBE_SPAWN_RADIUS, TRIBE_START_TROOPS, UNITS, WALLS_BONUS,
-  WILD_COST, WILD_SPEED, WIN_SHARE, buildingCost, goldIncome, troopCap, troopGrowth,
+  TIME_WARNINGS, MATCH_MINUTES, WILD_COST, WILD_SPEED, WIN_SHARE, buildingCost, goldIncome, troopCap, troopGrowth,
 } from './config';
 import { TileHeap } from './heap';
 import { Building, Knowledge } from './knowledge';
@@ -29,6 +29,8 @@ export interface Player {
   kind: PlayerKind;
   alive: boolean;
   spawned: boolean;
+  /** Tick the capital last moved (one "capital has fallen" report per tick at most). */
+  capitalMovedTick?: number;
   troops: number;
   gold: number;
   tiles: number;
@@ -112,11 +114,15 @@ export interface GameOptions {
   publicStarts?: boolean;
   /** Limit the number of tribes (default: all). */
   tribes?: number;
+  /** Match length in minutes (default: MATCH_MINUTES for the map; 0 = no limit). */
+  minutes?: number;
 }
 
 export interface GameResult {
   winner: number;
   keepPlaying: boolean;
+  /** share: someone reached WIN_SHARE; time: the clock ran out; fallen: every person's realm fell. */
+  reason: 'share' | 'time' | 'fallen';
 }
 
 export class Game {
@@ -136,6 +142,8 @@ export class Game {
   readonly humanId: number;
   readonly humanIds: number[] = [];
   result: GameResult | null = null;
+  /** Tick when the match clock runs out and the biggest realm wins (-1: no time limit on this map). */
+  readonly endTick: number;
   private changes: number[] = []; // tile, old owner, new owner
   private reportSeq = 1;
   private attackSeq = 1;
@@ -148,6 +156,8 @@ export class Game {
     this.map = map;
     this.opts = opts;
     this.rng = new Rng(opts.seed);
+    const minutes = opts.minutes ?? MATCH_MINUTES[map.id];
+    this.endTick = minutes ? Math.round(minutes * 60 * TICKS_PER_SECOND) : -1;
     this.owner = new Uint16Array(map.size);
     this.cellsX = Math.ceil(map.width / NEWS_CELL);
     this.players.push(null as unknown as Player); // ids start at 1; 0 means nobody
@@ -255,9 +265,11 @@ export class Game {
     if (intent.type === 'attack' && intent.unit !== undefined && !Object.hasOwn(UNITS, intent.unit)) return;
     if (intent.type === 'build' && !Object.hasOwn(p.counts, intent.building)) return;
     if (intent.type === 'research' && !Object.hasOwn(RESEARCH, intent.item)) return;
+    if (intent.type === 'attack' && intent.expect !== undefined
+      && !(Number.isInteger(intent.expect) && intent.expect >= 0 && intent.expect < this.players.length)) return;
     switch (intent.type) {
       case 'spawn': return this.spawnHuman(p, intent.tile);
-      case 'attack': return this.startAttack(playerId, intent.tile, intent.ratio, intent.unit ?? 'infantry');
+      case 'attack': return this.startAttack(playerId, intent.tile, intent.ratio, intent.unit ?? 'infantry', intent.expect);
       case 'build': return this.build(playerId, intent.tile, intent.building);
       case 'scout': return this.sendScouts(playerId, intent.tile);
       case 'post': return this.postArchers(playerId, intent.tile, intent.ratio);
@@ -325,7 +337,12 @@ export class Game {
     return -1;
   }
 
-  startAttack(attackerId: number, tile: number, ratio: number, unit: UnitType = 'infantry'): void {
+  /**
+   * Sends a march toward tile. expect is who the player (or AI) believed owns that tile, from its own
+   * news; the march goes against them, never against an owner it could not know about (playtest
+   * 13 Dec: "Settle" turned into an attack on England). Without expect, the true owner is used.
+   */
+  startAttack(attackerId: number, tile: number, ratio: number, unit: UnitType = 'infantry', expect?: number): void {
     const p = this.players[attackerId];
     if (this.phase === 'spawn' || !p?.alive || !p.spawned) return;
     if (unit === 'scouts') return this.sendScouts(attackerId, tile);
@@ -335,19 +352,27 @@ export class Game {
       return;
     }
     if (!this.map.isLand(tile)) { p.toast = 'Troops can only march on land.'; return; }
-    const target = this.owner[tile];
+    const target = expect !== undefined && expect !== attackerId && (expect === 0 || this.players[expect]) ? expect : this.owner[tile];
     if (target === attackerId) { p.toast = 'Our troops could not find an enemy there.'; return; }
+    const tp = target ? this.players[target] : null;
+    if (tp && !tp.alive) { p.toast = 'Our troops could not reach that land from our borders.'; return; }
+    // The quiet start: computer players never march on a person in the first minutes.
+    if (tp && p.kind !== 'human' && tp.kind === 'human' && this.inPeace()) return;
     if (!this.canUse(p, unit)) { p.toast = `Build ${UNITS[unit].needs === 'stables' ? 'stables' : 'a workshop'} first to train ${this.unitName(p, unit).toLowerCase()}.`; return; }
-    const troops = Math.floor(p.troops * Math.min(1, Math.max(0.05, ratio)));
+    const troops = Math.floor(p.troops * Math.min(1, Math.max(0.01, ratio)));
     if (troops < 1) { p.toast = 'Not enough troops.'; return; }
     const gold = this.unitGold(unit, troops);
     if (p.gold < gold) { p.toast = `Not enough gold: ${this.unitName(p, unit).toLowerCase()} cost ${Math.ceil(gold)} gold for ${troops} troops.`; return; }
 
+    // A second order with the same troops against the same land turns the march toward the new
+    // spot (and adds the new troops), instead of only feeding the old column.
     const existing = this.attacks.find((a) => a.attacker === attackerId && a.target === target && a.unit === unit);
     if (existing) {
-      existing.troops += troops;
       existing.focus = tile;
-      existing.tipD = existing.tip >= 0 ? this.map.dist(existing.tip, tile) : Infinity;
+      existing.tip = -1;
+      existing.tipD = Infinity;
+      this.fillFront(existing, p);
+      existing.troops += troops;
       p.troops -= troops;
       p.gold -= gold;
       return;
@@ -356,16 +381,7 @@ export class Game {
       id: this.attackSeq++, attacker: attackerId, target, troops, taken: 0, focus: tile, unit, tip: -1, tipD: Infinity,
       heap: new TileHeap(),
     };
-    const w = this.map.width;
-    for (let y = Math.max(0, p.y0); y <= Math.min(this.map.height - 1, p.y1); y++) {
-      for (let x = Math.max(0, p.x0); x <= Math.min(w - 1, p.x1); x++) {
-        const t = y * w + x;
-        if (this.owner[t] !== attackerId) continue;
-        this.map.forNeighbors(t, (n) => {
-          if (this.owner[n] === target) a.heap.push(n, this.priority(a, n));
-        });
-      }
-    }
+    this.fillFront(a, p);
     if (a.heap.size === 0) {
       p.toast = 'Our troops could not reach that land from our borders.';
       return;
@@ -373,6 +389,26 @@ export class Game {
     p.troops -= troops;
     p.gold -= gold;
     this.attacks.push(a);
+  }
+
+  /** (Re)builds a march's front: every tile of its target touching our land, ranked toward its focus. */
+  private fillFront(a: Attack, p: Player): void {
+    a.heap = new TileHeap();
+    const w = this.map.width;
+    for (let y = Math.max(0, p.y0); y <= Math.min(this.map.height - 1, p.y1); y++) {
+      for (let x = Math.max(0, p.x0); x <= Math.min(w - 1, p.x1); x++) {
+        const t = y * w + x;
+        if (this.owner[t] !== p.id) continue;
+        this.map.forNeighbors(t, (n) => {
+          if (this.owner[n] === a.target) a.heap.push(n, this.priority(a, n));
+        });
+      }
+    }
+  }
+
+  /** True during the quiet start, when computer players leave people alone. */
+  inPeace(): boolean {
+    return this.tick < PEACE_SECONDS * TICKS_PER_SECOND;
   }
 
   /**
@@ -572,6 +608,7 @@ export class Game {
     if (p.research) { p.toast = `Our scholars are busy with ${RESEARCH[p.research.item].name}.`; return; }
     if (p.done.has(item)) { p.toast = `We already know ${r.name}.`; return; }
     if (r.era > p.era) { p.toast = 'Reach the medieval era first.'; return; }
+    if (r.after && this.tick < r.after * 60 * TICKS_PER_SECOND) { p.toast = `Our scholars are not ready yet: ${r.name} opens at minute ${r.after}.`; return; }
     if (p.gold < r.gold) { p.toast = `Not enough gold (${r.gold} needed).`; return; }
     p.gold -= r.gold;
     p.research = { item, startTick: this.tick, endTick: this.tick + r.seconds * TICKS_PER_SECOND };
@@ -796,27 +833,35 @@ export class Game {
     if (op.capital === t) this.moveCapital(op, t);
   }
 
+  /**
+   * The court flees to a city well away from the fighting (the nearest one at least 8 tiles off),
+   * or else to the land farthest from it, so one big attack cannot take the capital twice.
+   */
   private moveCapital(p: Player, lost: number): void {
-    let best = -1, bestD = Infinity;
+    let best = -1, bestD = Infinity, far = -1, farD = -1;
     for (const [t, b] of this.buildings) {
-      if (b.owner !== p.id || b.type !== 'city') continue;
+      if (b.owner !== p.id || b.type !== 'city' || this.owner[t] !== p.id) continue;
       const d = this.map.dist(t, lost);
-      if (d < bestD) { bestD = d; best = t; }
+      if (d >= 8 && d < bestD) { bestD = d; best = t; }
+      if (d > farD) { farD = d; far = t; }
     }
+    if (best < 0 && far >= 0 && farD >= 3) best = far;
     if (best < 0) {
       const w = this.map.width;
+      let fd = -1;
       for (let y = p.y0; y <= p.y1; y++) for (let x = p.x0; x <= p.x1; x++) {
         const t = y * w + x;
         if (this.owner[t] !== p.id) continue;
         const d = this.map.dist(t, lost);
-        if (d < bestD) { bestD = d; best = t; }
+        if (d > fd) { fd = d; best = t; }
       }
     }
     p.capital = best;
     p.sightDirty = true;
-    if (best >= 0) {
+    if (best >= 0 && p.capitalMovedTick !== this.tick) {
       this.report(p.id, 'alarm', `Our capital has fallen! The court flees to ${this.map.nearestTown(best)}.`, lost, 0);
     }
+    p.capitalMovedTick = this.tick;
   }
 
   // ---------------------------------------------------------------- knowledge and news
@@ -986,22 +1031,46 @@ export class Game {
     const need = this.map.playableTiles * WIN_SHARE;
     for (const p of this.players) {
       if (p && p.alive && p.tiles >= need) {
-        this.result = { winner: p.id, keepPlaying: false };
+        this.result = { winner: p.id, keepPlaying: false, reason: 'share' };
         this.phase = 'ended';
         return;
       }
     }
     if (this.humanIds.length && this.humanIds.every((id) => !this.players[id].alive)) {
-      let best = 0, bestTiles = -1;
-      for (const p of this.players) if (p && p.alive && p.tiles > bestTiles) { best = p.id; bestTiles = p.tiles; }
-      this.result = { winner: best, keepPlaying: false };
+      this.result = { winner: this.biggest(), keepPlaying: false, reason: 'fallen' };
       this.phase = 'ended';
+      return;
+    }
+    if (this.endTick > 0) {
+      const left = this.endTick - this.tick;
+      for (const m of TIME_WARNINGS) {
+        if (left !== m * 60 * TICKS_PER_SECOND) continue;
+        const text = `${m === 1 ? 'One minute' : `${m} minutes`} left: the realm with the most land when time runs out wins.`;
+        for (const id of this.humanIds) if (this.players[id].alive) this.report(id, 'info', text, -1, 0);
+      }
+      if (left <= 0) {
+        this.result = { winner: this.biggest(), keepPlaying: false, reason: 'time' };
+        this.phase = 'ended';
+      }
     }
   }
 
+  /** The realm with the most land. */
+  private biggest(): number {
+    let best = 0, bestTiles = -1;
+    for (const p of this.players) if (p && p.alive && p.tiles > bestTiles) { best = p.id; bestTiles = p.tiles; }
+    return best;
+  }
+
+  /**
+   * Lets a person play on after the match is decided: the winner always; after the clock runs out,
+   * anyone whose realm still stands.
+   */
   keepPlaying(playerId = this.humanId): void {
-    if (this.result && this.result.winner === playerId && this.humanIds.includes(playerId)) {
-      this.result.keepPlaying = true;
+    const r = this.result;
+    if (!r || !this.humanIds.includes(playerId) || !this.players[playerId].alive) return;
+    if (r.winner === playerId || r.reason === 'time') {
+      r.keepPlaying = true;
       this.phase = 'playing';
     }
   }

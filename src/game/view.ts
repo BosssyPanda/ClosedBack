@@ -20,7 +20,7 @@ export function buildView(
   me: Player,
   myRiders: Rider[],
   attacks: Attack[],
-  state: { tick: number; phase: ViewMessage['phase']; paused: boolean; result: GameResult | null; you: number },
+  state: { tick: number; phase: ViewMessage['phase']; paused: boolean; result: GameResult | null; you: number; endTick?: number },
   extras: ViewExtras = { scouts: [], posts: [], postRadius: POST_RADIUS, seen: [] },
 ): ViewMessage {
   const dirty = k.drainDirty();
@@ -81,8 +81,11 @@ export function buildView(
     me.toast = undefined;
   }
   if (state.result) {
-    msg.result = { winner: state.result.winner, youWon: state.result.winner === state.you, keepPlaying: state.result.keepPlaying };
+    msg.result = {
+      winner: state.result.winner, youWon: state.result.winner === state.you, keepPlaying: state.result.keepPlaying, reason: state.result.reason,
+    };
   }
+  if (state.endTick !== undefined && state.endTick > 0) msg.endTick = state.endTick;
   return msg;
 }
 

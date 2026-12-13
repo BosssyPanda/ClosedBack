@@ -5,6 +5,14 @@ export const TICKS_PER_SECOND = 10;
 export const TICK_MS = 1000 / TICKS_PER_SECOND;
 
 export const WIN_SHARE = 0.8;
+/**
+ * Match length per map (Cindy, 13 Dec 2026: World matches last 20 to 30 minutes, then the realm
+ * with the most land wins; 80% still wins early, and play can go on afterwards). Maps not listed
+ * have no time limit.
+ */
+export const MATCH_MINUTES: Record<string, number> = { world: 25 };
+/** Minutes before the end when everyone gets a warning. */
+export const TIME_WARNINGS = [5, 1];
 
 // Early game, retuned 13 Dec 2026 after Cindy's playtest ("very hard to gain troops and coin"):
 // more troops at the start, faster regrowth, cheaper empty land, more gold, cheaper first city.
@@ -132,15 +140,21 @@ export const SCOUT_LINGER_TICKS = 150; // how long they watch once there
 export const SCOUT_SIGHT_EVERY = 5; // ticks between sight updates while riding
 
 /** Research: one button to reach the medieval era, and three upgrades per era. One at a time. */
-export interface ResearchStats { name: string; era: number; gold: number; seconds: number; text: string }
+/** after: the match minute from which it can be started. */
+export interface ResearchStats { name: string; era: number; gold: number; seconds: number; text: string; after?: number }
+/**
+ * Technology comes late (Cindy, 13 Dec 2026: players should usually reach the medieval era around
+ * minute 10). The era opens for research at minute 8 and takes 90 s; ancient upgrades fill the
+ * first minutes, medieval upgrades follow the new era.
+ */
 export const RESEARCH: Record<ResearchId, ResearchStats> = {
-  medieval: { name: 'Medieval era', era: 0, gold: 6000, seconds: 40, text: 'Knights, crossbows, trebuchets and signal towers. More gold and troops.' },
-  iron: { name: 'Iron weapons', era: 0, gold: 1500, seconds: 15, text: 'Our attacks lose 20% fewer troops.' },
-  relays: { name: 'Horse relays', era: 0, gold: 1200, seconds: 15, text: 'Our riders bring news 60% faster.' },
-  walls: { name: 'Stone walls', era: 0, gold: 1500, seconds: 15, text: 'Cities and garrisons defend harder.' },
-  castles: { name: 'Castles', era: 1, gold: 3000, seconds: 20, text: 'Garrisons become castles: stronger, and guard a wider area.' },
-  pigeons: { name: 'Carrier pigeons', era: 1, gold: 2500, seconds: 20, text: 'News from land near our cities arrives at once.' },
-  longbows: { name: 'Longbows', era: 1, gold: 2500, seconds: 20, text: 'Archer posts defend harder and cover more land.' },
+  medieval: { name: 'Medieval era', era: 0, gold: 8000, seconds: 90, after: 8, text: 'Knights, crossbows, trebuchets and signal towers. More gold and troops.' },
+  iron: { name: 'Iron weapons', era: 0, gold: 2500, seconds: 45, text: 'Our attacks lose 20% fewer troops.' },
+  relays: { name: 'Horse relays', era: 0, gold: 2000, seconds: 45, text: 'Our riders bring news 60% faster.' },
+  walls: { name: 'Stone walls', era: 0, gold: 2500, seconds: 45, text: 'Cities and garrisons defend harder.' },
+  castles: { name: 'Castles', era: 1, gold: 5000, seconds: 60, text: 'Garrisons become castles: stronger, and guard a wider area.' },
+  pigeons: { name: 'Carrier pigeons', era: 1, gold: 4000, seconds: 60, text: 'News from land near our cities arrives at once.' },
+  longbows: { name: 'Longbows', era: 1, gold: 4000, seconds: 60, text: 'Archer posts defend harder and cover more land.' },
 };
 export const IRON_LOSS = 0.8;
 export const RELAY_SPEED = 1.6;

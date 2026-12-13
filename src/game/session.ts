@@ -59,7 +59,7 @@ export function viewFor(g: Game, id: number): ViewMessage {
     g.players[id],
     g.riders.filter((r) => r.owner === id),
     g.attacksBy(id),
-    { tick: g.tick, phase: g.phase, paused: g.paused, result: g.result, you: id },
+    { tick: g.tick, phase: g.phase, paused: g.paused, result: g.result, you: id, endTick: g.endTick },
     { scouts: g.scoutsOf(id), posts: g.postsOf(id), postRadius: g.postRadius(g.players[id]), seen: g.seenBy(k) },
   );
 }

@@ -12,7 +12,8 @@ export type ResearchId = 'medieval' | 'iron' | 'relays' | 'walls' | 'castles' | 
 
 export type Intent =
   | { type: 'spawn'; tile: number }
-  | { type: 'attack'; tile: number; ratio: number; unit?: UnitType }
+  /** expect: who the player believed owns the tile (0 = empty land); the march goes against them. */
+  | { type: 'attack'; tile: number; ratio: number; unit?: UnitType; expect?: number }
   | { type: 'build'; tile: number; building: BuildingType }
   | { type: 'scout'; tile: number }
   | { type: 'post'; tile: number; ratio: number }
@@ -151,7 +152,9 @@ export interface ViewMessage {
   toast?: string;
   /** Sent when the list of players changed (tribes settle after you pick your start). */
   players?: PlayerInfo[];
-  result?: { winner: number; youWon: boolean; keepPlaying: boolean };
+  result?: { winner: number; youWon: boolean; keepPlaying: boolean; reason: 'share' | 'time' | 'fallen' };
+  /** Tick when the match clock runs out and the biggest realm wins (absent: no time limit). */
+  endTick?: number;
 }
 
 export type ServerMessage = InitMessage | ViewMessage | { type: 'ready' };

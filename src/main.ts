@@ -179,7 +179,13 @@ function updateHud(): void {
   const share = (state.knownTiles / state.playable) * 100;
   $('land').textContent = `${share.toFixed(share < 1 ? 2 : 1)}%`;
   const sec = Math.floor(state.tick / 10);
-  $('clock').textContent = `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`;
+  const mmss = (s: number) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+  // On maps with a time limit the clock counts down; the biggest realm wins when it runs out.
+  const left = state.endTick && !state.result?.keepPlaying ? Math.max(0, Math.ceil((state.endTick - state.tick) / 10)) : -1;
+  $('clock').textContent = left >= 0 ? `${mmss(left)} left` : mmss(sec);
+  const clockBox = $('clock').parentElement!;
+  clockBox.classList.toggle('warn', left >= 0 && left <= 300);
+  clockBox.title = left >= 0 ? 'Time left. When it runs out, the realm with the most land wins (80% wins at once).' : 'Match time';
   $('marches').innerHTML = me.attacks
     .map((a) => `<li><span class="ico">${ICONS[a.unit]}</span> ${esc(unitName(a.unit))} marching into <b>${esc(a.target ? state.name(a.target) : 'empty land')}</b>: ${formatNumber(a.troops)} troops, ${a.taken} tiles taken</li>`)
     .join('');
@@ -353,13 +359,19 @@ function showEnd(result: NonNullable<ClientState['result']>): void {
   if (result.keepPlaying) { $('end').hidden = true; return; }
   if (!$('end').hidden) return;
   $('end').hidden = false;
-  $('endtitle').textContent = result.youWon ? 'Victory' : 'Defeat';
-  $('endtext').textContent = result.youWon
-    ? 'You hold 80% of the land. You can keep playing or start again.'
-    : state.me?.alive
-      ? `${state.name(result.winner)} holds 80% of the land.`
-      : `Your realm has fallen. ${state.name(result.winner)} is the strongest power left.`;
-  $('keep').hidden = !result.youWon;
+  const alive = !!state.me?.alive;
+  const timeUp = result.reason === 'time';
+  $('endtitle').textContent = result.youWon ? 'Victory' : timeUp && alive ? 'Time is up' : 'Defeat';
+  $('endtext').textContent = timeUp
+    ? result.youWon
+      ? 'Time is up and you hold the most land. You can keep playing or start again.'
+      : `Time is up. ${state.name(result.winner)} holds the most land.${alive ? ' You can keep playing or start again.' : ''}`
+    : result.youWon
+      ? 'You hold 80% of the land. You can keep playing or start again.'
+      : alive
+        ? `${state.name(result.winner)} holds 80% of the land.`
+        : `Your realm has fallen. ${state.name(result.winner)} is the strongest power left.`;
+  $('keep').hidden = !(result.youWon || (timeUp && alive));
 }
 $('keep').onclick = () => { conn?.send({ type: 'keepPlaying' }); $('end').hidden = true; };
 $('again').onclick = () => location.reload();
@@ -428,9 +440,11 @@ function renderResearch(): void {
     const done = me.done.includes(id);
     const busy = me.research?.item === id;
     const locked = r.era > me.era;
+    const opensIn = r.after ? Math.ceil(r.after * 60 - state.tick / 10) : 0;
     let right: string;
     if (done) right = '<span class="done">Known</span>';
     else if (busy) right = `<span class="done">${Math.floor(me.research!.progress * 100)}%</span>`;
+    else if (opensIn > 0) right = `<span class="done">Opens at ${r.after}:00</span>`;
     else right = `<button data-rs="${id}" ${locked || me.research || me.gold < r.gold ? 'disabled' : ''}><span class="ico">${ICONS.gold}</span>${formatNumber(r.gold)} · ${r.seconds} s</button>`;
     const prog = busy ? `<div class="prog"><span style="width:${me.research!.progress * 100}%"></span></div>` : '';
     return `<div class="rs ${id === 'medieval' ? 'era' : ''}"><b>${esc(id === 'medieval' ? 'Advance to the medieval era' : r.name)}</b>${right}<div class="txt">${esc(locked ? 'Needs the medieval era. ' + r.text : r.text)}</div>${prog}</div>`;
@@ -520,7 +534,8 @@ function openMenu(tile: number, sx: number, sy: number): void {
   menu.querySelectorAll<HTMLButtonElement>('button[data-act]').forEach((b) => {
     b.onclick = () => {
       const act = b.dataset.act!;
-      if (act === 'attack') conn?.send({ type: 'intent', intent: { type: 'attack', tile, ratio, unit: b.dataset.u as UnitType } });
+      // The order names the owner this menu showed; land never seen is a march into the unknown.
+      if (act === 'attack') conn?.send({ type: 'intent', intent: { type: 'attack', tile, ratio, unit: b.dataset.u as UnitType, ...(seen ? { expect: o } : {}) } });
       else if (act === 'scout') conn?.send({ type: 'intent', intent: { type: 'scout', tile } });
       else if (act === 'post') conn?.send({ type: 'intent', intent: { type: 'post', tile, ratio } });
       else if (act === 'recall') {

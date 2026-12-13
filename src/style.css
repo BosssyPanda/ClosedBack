@@ -72,6 +72,7 @@ h1, h2 { font-family: var(--title-font); font-weight: 700; letter-spacing: 0.04e
 .stat.gold .ico { color: var(--c-gold); }
 .stat.land .ico { color: var(--c-land); }
 .stat.clock .ico { color: var(--c-clock); }
+.stat.clock.warn b, .stat.clock.warn .ico { color: #e8a24a; }
 .stat b { font-size: 18px; font-weight: 700; font-variant-numeric: tabular-nums; }
 .stat .sub { color: var(--sub); font-size: 14px; font-variant-numeric: tabular-nums; }
 .bar { width: 70px; height: 5px; background: rgba(255, 255, 255, 0.1); border-radius: 3px; overflow: hidden; }

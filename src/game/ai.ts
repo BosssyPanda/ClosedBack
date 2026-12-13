@@ -119,7 +119,9 @@ const UPGRADE_ORDER: Record<string, ResearchId[]> = {
 
 function research(g: Game, p: Player, gen: General): void {
   if (p.research) return;
-  if (p.era === 0 && p.tiles > 300 && p.gold >= RESEARCH.medieval.gold + 800) {
+  const minute = g.tick / TICKS_PER_SECOND / 60;
+  const eraOpen = minute >= (RESEARCH.medieval.after ?? 0);
+  if (p.era === 0 && eraOpen && p.tiles > 300 && p.gold >= RESEARCH.medieval.gold + 800) {
     g.handle(p.id, { type: 'research', item: 'medieval' });
     return;
   }
@@ -127,8 +129,8 @@ function research(g: Game, p: Player, gen: General): void {
   for (const item of UPGRADE_ORDER[gen.signature]) {
     const r = RESEARCH[item];
     if (p.done.has(item) || r.era > p.era) continue;
-    // Save up for the medieval era first once we are big enough.
-    const reserve = p.era === 0 && p.tiles > 260 ? RESEARCH.medieval.gold : 1500;
+    // Save up for the medieval era once it is near.
+    const reserve = p.era === 0 && minute > (RESEARCH.medieval.after ?? 0) - 1.5 && p.tiles > 260 ? RESEARCH.medieval.gold : 1500;
     if (p.gold >= r.gold + reserve) g.handle(p.id, { type: 'research', item });
     return;
   }
@@ -248,7 +250,8 @@ function pickUnit(g: Game, p: Player, k: Knowledge, _gen: General, target: numbe
 function attack(g: Game, p: Player, k: Knowledge, gen: General, tile: number, send: number, unit?: UnitType): void {
   const target = k.owner[tile];
   const u = unit && g.canUse(p, unit) && p.gold >= g.unitGold(unit, p.troops * send) ? unit : pickUnit(g, p, k, gen, target, tile, p.troops * send);
-  g.startAttack(p.id, tile, send, u);
+  // The order names the owner we believe holds the land, from our own news.
+  g.startAttack(p.id, tile, send, u, target);
 }
 
 /** The enemy border tile farthest from the watchtowers and garrisons we know they have. */
