@@ -4,6 +4,7 @@
  */
 import type { ServerNetMessage } from '../net/protocol';
 import { CODE_LENGTH, MAX_PLAYERS, MIN_PLAYERS, NAME_MAX } from '../net/protocol';
+import { DEFAULT_DIFFICULTY, DIFFICULTY, type Difficulty } from '../game/config';
 import type { Connection } from './connection';
 import { LinkStatus, ServerLink, savedSeat, serverUrl } from './net';
 import './lobby.css';
@@ -23,7 +24,7 @@ const byId = (id: string) => document.getElementById(id) as HTMLElement;
  * Sets up the lobby. onMatch is called once when this page enters a match, with the connection
  * to play through and the map id to draw.
  */
-export function initLobby(onMatch: (conn: Connection, mapId: string) => void): void {
+export function initLobby(onMatch: (conn: Connection, mapId: string, difficulty?: Difficulty) => void): void {
   const url = serverUrl();
   if (!url) return; // e.g. the single-file build opened from disk: solo only
   let link: ServerLink | null = null;
@@ -145,15 +146,19 @@ export function initLobby(onMatch: (conn: Connection, mapId: string) => void): v
     const fill = el('input') as HTMLInputElement;
     fill.type = 'checkbox';
     fill.checked = l.settings.fillAI;
-    for (const c of [mapSel, seats, fill]) c.disabled = !host;
+    const diff = el('select') as HTMLSelectElement;
+    for (const d of Object.keys(DIFFICULTY) as Difficulty[]) diff.append(new Option(DIFFICULTY[d].name, d, false, d === (l.settings.difficulty ?? DEFAULT_DIFFICULTY)));
+    for (const c of [mapSel, seats, fill, diff]) c.disabled = !host;
     const f1 = el('label', 'field'); f1.append(el('span', '', 'Map'), mapSel);
     const f2 = el('label', 'field'); f2.append(el('span', '', 'Players'), seats);
+    const f4 = el('label', 'field'); f4.append(el('span', '', 'Computer countries'), diff);
     const f3 = el('label', 'check'); f3.append(fill, el('span', '', `AI countries play too (${l.maxAI} on this map)`));
-    settings.append(f1, f2, f3);
+    settings.append(f1, f2, f4, f3);
     card.append(settings);
     mapSel.onchange = () => link?.send({ type: 'settings', settings: { map: mapSel.value } });
     seats.onchange = () => link?.send({ type: 'settings', settings: { maxPlayers: Number(seats.value) } });
     fill.onchange = () => link?.send({ type: 'settings', settings: { fillAI: fill.checked } });
+    diff.onchange = () => link?.send({ type: 'settings', settings: { difficulty: diff.value as Difficulty } });
 
     const row = el('div', 'row');
     if (host) {
@@ -224,7 +229,7 @@ export function initLobby(onMatch: (conn: Connection, mapId: string) => void): v
           inMatch = true;
           overlay.hidden = true;
           byId('pause').hidden = true; // nobody pauses a match with friends
-          onMatch(link!.game(), msg.map);
+          onMatch(link!.game(), msg.map, lobby?.settings.difficulty);
           if (lobby) setEndButtons(lobby);
         }
         return;

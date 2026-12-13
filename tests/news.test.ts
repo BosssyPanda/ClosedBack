@@ -21,7 +21,9 @@ describe('delayed news', () => {
     // We hold some land far from the capital (about 40 tiles south), taken by our own march.
     const far = at(44.0, 2.0);
     expect(map.dist(far, capital)).toBeGreaterThan(CAPITAL_SIGHT + 5);
-    map.forRadius(far, 3, (t) => { if (g.owner[t] === 0) g.claimTile(t, HUMAN); });
+    // far is on the edge of our patch (a tile ringed by our land would fall back to us at once:
+    // OpenFront's encirclement).
+    map.forRadius(far - 3 * map.width, 3, (t) => { if (g.owner[t] === 0) g.claimTile(t, HUMAN); });
     g.step();
     mirror.apply(viewFor(g, HUMAN));
     expect(mirror.owner[far]).toBe(HUMAN); // our own advance is live

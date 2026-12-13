@@ -32,7 +32,7 @@ describe.runIf(process.env.BALANCE)(`balance on ${MAP}`, () => {
         }
       }
       const ranked = g.players.filter((p) => p && p.kind !== 'tribe').sort((a, b) => b.tiles - a.tiles);
-      const winner = g.result ? g.players[g.result.winner].name : `(none) ${ranked[0].name} leads`;
+      const winner = g.result ? `${g.players[g.result.winner].name}${g.result.reason === 'time' ? ' (time limit)' : ''}` : `(none) ${ranked[0].name} leads`;
       const key = g.result ? g.players[g.result.winner].name : ranked[0].name;
       wins.set(key, (wins.get(key) ?? 0) + 1);
       const dead = g.players.filter((p) => p && p.kind === 'country' && !p.alive).map((p) => p.name);

@@ -117,15 +117,16 @@ export class Bot {
     const own = [...s.own];
     if (!own.length) return;
     const m = this.gmap, roll = this.rng.next();
+    // Gold is scarce now (OpenFront-like pace): stables first, so cavalry gets tried in time.
+    if (this.newRules && !me.counts.stables && me.gold >= me.costs.stables && roll < 0.3) {
+      await this.send({ type: 'build', tile: this.rng.pick(own), building: 'stables' });
+      return;
+    }
     if (me.gold >= me.costs.tower && roll < 0.2) {
       await this.send({ type: 'build', tile: this.rng.pick(own), building: 'tower' });
       return;
     }
     if (!this.newRules) return this.march(0.4);
-    if (!me.counts.stables && me.gold >= me.costs.stables && roll < 0.3) {
-      await this.send({ type: 'build', tile: this.rng.pick(own), building: 'stables' });
-      return;
-    }
     if (!me.research && !me.done.includes('relays') && me.gold >= RESEARCH.relays.gold && roll < 0.35) {
       await this.send({ type: 'research', item: 'relays' });
       return;
@@ -139,7 +140,8 @@ export class Bot {
         if (m.isLand(t) && s.owner[t] !== s.you) { await this.send({ type: 'scout', tile: t }); return; }
       }
     }
-    if (me.posts.length < 2 && me.troops > MIN_POST_TROOPS * 3 && roll < 0.5) {
+    // One post is enough to try the rule (more would keep feeding the same post and starve the bot).
+    if (me.posts.length < 1 && me.troops > MIN_POST_TROOPS * 3 && roll < 0.5) {
       const edge = own.find((t) => { let e = false; m.forNeighbors(t, (n) => { if (m.isLand(n) && s.owner[n] !== s.you) e = true; }); return e; });
       if (edge !== undefined) { await this.send({ type: 'post', tile: edge, ratio: 0.1 }); return; }
     }
@@ -177,6 +179,8 @@ export class Referee {
   private starts: number[] = [];
   private startOf = new Map<number, number>();
   counts = { live: 0, march: 0, rider: 0, start: 0, tiles: 0, humanVsHuman: 0, seen: 0 };
+  /** "id:tile:tick" for land a player's troops looked at when an order found old news (Game.looked). */
+  private lookedAt = new Set<string>();
 
   constructor(readonly g: Game, readonly players: number[]) {
     this.truth = new TruthLog(g);
@@ -192,6 +196,7 @@ export class Referee {
   /** Call after each room tick (and after anything that may change sight). */
   record(): void {
     const g = this.g;
+    for (const [id, tiles] of g.looked) for (const t of tiles) this.lookedAt.add(`${id}:${t}:${g.tick}`);
     for (const id of this.players) {
       const h = this.liveHistory.get(id)!;
       const mask = g.knowledge.get(id)!.live;
@@ -242,7 +247,7 @@ export class Referee {
       expect(owner, `player ${id} tile ${t}: wrong owner for tick ${time}`).toBe(this.truth.ownerAt(t, time));
       if (time === 0 && this.starts.some((s) => g.map.dist(s, t) <= SPAWN_RADIUS + 1)) { this.counts.start++; continue; }
       if (this.liveAt(id, time)[t] || this.liveAt(id, time - 1)[t]) { this.counts.live++; continue; }
-      if (this.claimedNear(id, t, time)) { this.counts.march++; continue; }
+      if (this.claimedNear(id, t, time) || this.lookedAt.has(`${id}:${t}:${time}`)) { this.counts.march++; continue; }
       const r = (this.delivered.get(id) ?? []).find((x) => x.departTick === time && x.arriveTick <= now && x.snapTiles.includes(t));
       expect(r, `player ${id} tile ${t} (owner ${owner}, news from tick ${time}, sent at ${now}) has no reason to be known`).toBeDefined();
       this.counts.rider++;

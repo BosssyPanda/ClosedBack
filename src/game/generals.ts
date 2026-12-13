@@ -32,14 +32,14 @@ export const GENERALS: Record<string, General> = {
   Macedon: {
     name: 'Alexander the Great',
     tactic: 'Hammer and anvil: he pins your border with one attack, then hits the side with cavalry.',
-    signature: 'hammer-anvil', boldness: 0.5, send: 0.4, speed: { cavalry: 1.15 }, riderSpeed: 1,
+    signature: 'hammer-anvil', boldness: 0.6, send: 0.4, speed: { cavalry: 1.05 }, riderSpeed: 1,
     garrisons: 0.5, scoutEvery: 40, favourite: 'cavalry',
   },
   Rome: {
     name: 'Julius Caesar',
     tactic: 'Fast marches, then garrisons right behind the front to hold every gain.',
     signature: 'fast-garrison', boldness: 0.55, send: 0.45, speed: { infantry: 1.3 }, riderSpeed: 1,
-    garrisons: 2, scoutEvery: 50, favourite: 'infantry',
+    garrisons: 1.5, scoutEvery: 50, favourite: 'infantry',
   },
   China: {
     name: 'Sun Tzu',
@@ -49,15 +49,15 @@ export const GENERALS: Record<string, General> = {
   },
   Mongols: {
     name: 'Genghis Khan',
-    tactic: 'Relay riders bring his news faster; lightning cavalry raids and fake retreats.',
+    tactic: 'Relay riders bring his news faster; lightning cavalry raids on several fronts at once.',
     signature: 'raids', boldness: 0.45, send: 0.25, speed: { cavalry: 1.25 }, riderSpeed: 1.8,
     garrisons: 0.3, scoutEvery: 30, favourite: 'cavalry',
   },
   England: {
     name: 'Richard the Lionheart',
     tactic: 'Holds a solid line, then counter-charges when you overreach.',
-    signature: 'counter-charge', boldness: 0.75, send: 0.5, speed: {}, riderSpeed: 1,
-    garrisons: 2.5, scoutEvery: 45, favourite: 'cavalry',
+    signature: 'counter-charge', boldness: 0.62, send: 0.5, speed: {}, riderSpeed: 1,
+    garrisons: 1.8, scoutEvery: 45, favourite: 'cavalry',
   },
 };
 // The Europe test map calls England by its Roman name.

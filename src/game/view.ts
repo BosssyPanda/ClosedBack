@@ -1,7 +1,7 @@
 import type { Attack, GameResult, Player, Post, Rider, Scout } from './game';
 import type { Knowledge } from './knowledge';
-import type { BuildingType, SeenAttack, UnitType, ViewMessage } from './protocol';
-import { MEDIEVAL_CAP, MEDIEVAL_GOLD, ONE_ONLY, POST_RADIUS, UNITS, buildingCost, goldIncome, troopCap } from './config';
+import type { BuildingType, SeenAttack, ShipView, UnitType, ViewMessage } from './protocol';
+import { ONE_ONLY, POST_RADIUS, UNITS } from './config';
 
 /** Things outside Knowledge that one player may see: their own scouts and posts, and marches in their live sight. */
 export interface ViewExtras {
@@ -9,6 +9,7 @@ export interface ViewExtras {
   posts: Post[];
   postRadius: number;
   seen: SeenAttack[];
+  ships?: ShipView[];
 }
 
 /**
@@ -20,7 +21,11 @@ export function buildView(
   me: Player,
   myRiders: Rider[],
   attacks: Attack[],
-  state: { tick: number; phase: ViewMessage['phase']; paused: boolean; result: GameResult | null; you: number },
+  state: {
+    tick: number; phase: ViewMessage['phase']; paused: boolean; result: GameResult | null; you: number; endTick?: number;
+    /** The player's troop cap, gold per second and building prices (worked out by the game). */
+    cap: number; goldRate: number; costs: Record<BuildingType, number>;
+  },
   extras: ViewExtras = { scouts: [], posts: [], postRadius: POST_RADIUS, seen: [] },
 ): ViewMessage {
   const dirty = k.drainDirty();
@@ -40,9 +45,9 @@ export function buildView(
     me: {
       alive: me.alive,
       troops: Math.floor(me.troops),
-      cap: Math.floor(troopCap(me.tiles, me.counts.city, false, me.era >= 1 ? MEDIEVAL_CAP : 1)),
+      cap: Math.floor(state.cap),
       gold: Math.floor(me.gold),
-      goldRate: goldIncome(me.tiles, me.counts.city, me.era >= 1 ? MEDIEVAL_GOLD : 1),
+      goldRate: state.goldRate,
       knownTiles: 0,
       capital: me.capital,
       attacks: attacks.map((a) => ({
@@ -54,7 +59,7 @@ export function buildView(
         progress: Math.min(1, (state.tick - me.research.startTick) / Math.max(1, me.research.endTick - me.research.startTick)),
       } : null,
       done: [...me.done],
-      costs: costsOf(me),
+      costs: costsOf(me, state.costs),
       counts: { ...me.counts },
       units: unitsOf(me),
       scouts: extras.scouts.map((s) => ({
@@ -63,6 +68,7 @@ export function buildView(
       posts: extras.posts.map((p) => ({ id: p.id, tile: p.tile, troops: Math.floor(p.troops), radius: extras.postRadius })),
     },
     seen: extras.seen,
+    ships: extras.ships ?? [],
     riders: myRiders.map((r) => ({ id: r.id, from: r.from, to: r.to, departTick: r.departTick, arriveTick: r.arriveTick })),
     reports: k.newReports,
   };
@@ -81,15 +87,18 @@ export function buildView(
     me.toast = undefined;
   }
   if (state.result) {
-    msg.result = { winner: state.result.winner, youWon: state.result.winner === state.you, keepPlaying: state.result.keepPlaying };
+    msg.result = {
+      winner: state.result.winner, youWon: state.result.winner === state.you, keepPlaying: state.result.keepPlaying, reason: state.result.reason,
+    };
   }
+  if (state.endTick !== undefined && state.endTick > 0) msg.endTick = state.endTick;
   return msg;
 }
 
-function costsOf(p: Player): Record<BuildingType, number> {
+function costsOf(p: Player, costs: Record<BuildingType, number>): Record<BuildingType, number> {
   const out = {} as Record<BuildingType, number>;
   for (const k of Object.keys(p.counts) as BuildingType[]) {
-    out[k] = ONE_ONLY.includes(k) && p.counts[k] > 0 ? 0 : buildingCost(k, p.counts[k]);
+    out[k] = ONE_ONLY.includes(k) && p.counts[k] > 0 ? 0 : costs[k];
   }
   return out;
 }

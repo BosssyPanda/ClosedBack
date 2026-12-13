@@ -17,7 +17,7 @@ export interface Relief { w: number; h: number; data: Uint8Array }
 export interface BaseLayers {
   paper: HTMLCanvasElement; // land colours (no shading)
   shade: HTMLCanvasElement; // hill shading, drawn with 'soft-light' over land and territory
-  sea: HTMLCanvasElement; // sea, coastline, crossings; transparent over land
+  sea: HTMLCanvasElement; // sea, coastline and sea names; transparent over land
   mistTexture: HTMLCanvasElement; // cloudy white, cut to unseen land by the renderer
   thumb: HTMLCanvasElement; // small finished map for the minimap
 }
@@ -105,6 +105,43 @@ function landCoverage(map: GameMap, scale: number): Float32Array {
   return v;
 }
 
+function smooth01(t: number): number {
+  t = Math.min(1, Math.max(0, t));
+  return t * t * (3 - 2 * t);
+}
+
+/**
+ * Ground colour at `scale` pixels per tile (r, g, b floats): each tile's ground type, blended
+ * smoothly into its neighbours, with broad patches of greener and drier grass on the plains.
+ */
+function paintedGround(map: GameMap, pal: Palette, scale: number): Float32Array {
+  const W = map.width * scale, H = map.height * scale, P = pal.paint;
+  const byGround = [P.plains, P.forest, P.hills, P.mountains, P.desert];
+  const ch = [new Float32Array(W * H), new Float32Array(W * H), new Float32Array(W * H)];
+  const dry = fractalNoise(W >> 2, H >> 2, 30, 3, 41);
+  for (let py = 0; py < H; py++) {
+    const ty = Math.min(map.height - 1, Math.floor(py / scale));
+    for (let px = 0; px < W; px++) {
+      const tx = Math.min(map.width - 1, Math.floor(px / scale));
+      const g = map.ground[ty * map.width + tx] ?? 0;
+      let c = byGround[g] ?? P.plains;
+      if (g === 0) {
+        const d = smooth01((dry[(py >> 2) * (W >> 2) + (px >> 2)] - 0.35) / 0.4);
+        c = [P.plains[0] * (1 - d) + P.plainsDry[0] * d, P.plains[1] * (1 - d) + P.plainsDry[1] * d, P.plains[2] * (1 - d) + P.plainsDry[2] * d];
+      }
+      const i = py * W + px;
+      ch[0][i] = c[0]; ch[1][i] = c[1]; ch[2][i] = c[2];
+    }
+  }
+  const r = Math.max(1, Math.round(scale * 1.5));
+  const out = new Float32Array(W * H * 3);
+  for (let k = 0; k < 3; k++) {
+    const b = boxBlur(boxBlur(ch[k], W, H, r), W, H, r);
+    for (let i = 0; i < W * H; i++) out[i * 3 + k] = b[i];
+  }
+  return out;
+}
+
 /** Paints the static map once: land colours, hill shading, sea and the minimap picture. */
 export function buildBaseLayers(map: GameMap, pal: Palette, relief: Relief | null): BaseLayers {
   const R = RELIEF_SCALE, RW = map.width * R, RH = map.height * R;
@@ -124,17 +161,20 @@ export function buildBaseLayers(map: GameMap, pal: Palette, relief: Relief | nul
     height[i] = (e + (ridge - 0.5) * 0.3 * e) * cov[i];
   }
 
-  // ---- land colours, by height
+  // ---- land colours: painted by ground (meadow, forest, hills, rock, sand), then by height
   const [paper, pc] = makeCanvas(RW, RH);
   const pimg = pc.createImageData(RW, RH);
   const tone = fractalNoise(RW, RH, 60, 3, 5);
+  const ground = paintedGround(map, pal, R);
   for (let i = 0; i < RW * RH; i++) {
     const e = Math.min(1, Math.max(0, height[i] * 1.4));
-    const low = Math.max(0, 1 - e * 5) * 0.55;
-    const t = (tone[i] - 0.5) * 16;
+    const rock = smooth01((e - 0.35) / 0.45) * 0.6;   // highlands turn to bare rock
+    const snow = smooth01((e - 0.78) / 0.22) * 0.75;  // the highest peaks go pale
+    const t = (tone[i] - 0.5) * 14;
     for (let k = 0; k < 3; k++) {
-      let c = pal.land[k] * (1 - e) + pal.landHigh[k] * e;
-      c = c * (1 - low) + pal.landLow[k] * low;
+      let c = ground[i * 3 + k];
+      c = c * (1 - rock) + pal.paint.rock[k] * rock;
+      c = c * (1 - snow) + pal.paint.peak[k] * snow;
       pimg.data[i * 4 + k] = c + t;
     }
     pimg.data[i * 4 + 3] = 255;
@@ -208,27 +248,7 @@ export function buildBaseLayers(map: GameMap, pal: Palette, relief: Relief | nul
     }
   }
   sc.putImageData(img, 0, 0);
-  // Sea crossings as dotted routes.
-  sc.strokeStyle = pal.crossing;
-  sc.lineWidth = S * 0.42;
-  sc.lineCap = 'round';
-  sc.setLineDash([S * 0.2, S * 1.1]);
-  for (const [a, b] of map.crossings) {
-    const ax = (map.x(a) + 0.5) * S, ay = (map.y(a) + 0.5) * S, bx = (map.x(b) + 0.5) * S, by = (map.y(b) + 0.5) * S;
-    sc.beginPath();
-    if (map.wrapsAround(a, b)) {
-      // The route leaves one edge of the world and comes back at the other: draw both ends out to the edge.
-      const [lx, ly, rx, ry] = ax < bx ? [ax, ay, bx, by] : [bx, by, ax, ay];
-      const stub = 14 * S;
-      sc.moveTo(lx, ly); sc.lineTo(lx - stub, ly);
-      sc.moveTo(rx, ry); sc.lineTo(rx + stub, ry);
-    } else {
-      sc.moveTo(ax, ay);
-      sc.lineTo(bx, by);
-    }
-    sc.stroke();
-  }
-  sc.setLineDash([]);
+  // No dotted sea crossings any more: troops cross the sea only by ship, from a port.
   // Sea names.
   sc.fillStyle = pal.seaLabel;
   sc.textAlign = 'center';
@@ -253,7 +273,7 @@ export function buildBaseLayers(map: GameMap, pal: Palette, relief: Relief | nul
     mimg.data[i * 4] = pal.mist[0] + lit;
     mimg.data[i * 4 + 1] = pal.mist[1] + lit;
     mimg.data[i * 4 + 2] = pal.mist[2] + lit;
-    mimg.data[i * 4 + 3] = Math.min(255, 60 + n * 160);
+    mimg.data[i * 4 + 3] = Math.min(255, 60 + n * 160) * pal.mistAlpha;
   }
   mc.putImageData(mimg, 0, 0);
 

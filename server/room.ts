@@ -3,6 +3,7 @@
  * state. Every tick each connected player receives viewFor(game, theirId), which is built from
  * that player's own Knowledge only, so nobody is sent land or news they are not allowed to know.
  */
+import { DEFAULT_DIFFICULTY } from '../src/game/config';
 import { TICKS_PER_SECOND } from '../src/game/config';
 import { Game } from '../src/game/game';
 import { GameMap } from '../src/game/map';
@@ -70,7 +71,7 @@ export function fullViewFor(g: Game, id: number): ViewMessage {
 export class Room {
   readonly members: Member[] = [];
   state: RoomState = 'lobby';
-  settings: RoomSettings = { map: NET_MAPS[0].id, maxPlayers: 4, fillAI: true };
+  settings: RoomSettings = { map: NET_MAPS[0].id, maxPlayers: 4, fillAI: true, difficulty: DEFAULT_DIFFICULTY };
   game: Game | null = null;
   /** Seconds with nobody connected (the lobby removes the room after a while). */
   idleSeconds = 0;
@@ -168,6 +169,7 @@ export class Room {
     }
     if (s.maxPlayers !== undefined) this.settings.maxPlayers = Math.max(this.members.length, Math.min(MAX_PLAYERS, s.maxPlayers));
     if (s.fillAI !== undefined) this.settings.fillAI = s.fillAI;
+    if (s.difficulty !== undefined) this.settings.difficulty = s.difficulty;
     this.broadcastLobby();
     return null;
   }
@@ -184,7 +186,7 @@ export class Room {
     // Every AI country on the map plays (as in solo) unless the host switched them off.
     const aiCountries = this.settings.fillAI ? aiCountriesFor(this.settings.map) : 0;
     const g = new Game(map, {
-      seed: this.seed(), human: true, aiCountries, publicStarts: true,
+      seed: this.seed(), human: true, aiCountries, publicStarts: true, difficulty: this.settings.difficulty,
       humans: humans.map((x) => ({ name: x.name, color: x.color })),
     });
     humans.forEach((x, i) => { x.playerId = g.humanIds[i]; x.offlineTicks = 0; x.left = false; });

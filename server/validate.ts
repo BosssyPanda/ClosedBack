@@ -3,6 +3,7 @@
  * dropped. Game intents are passed on to the rules as plain objects of simple values; the rules
  * decide what they mean (new intent types need no change here).
  */
+import { DIFFICULTY, type Difficulty } from '../src/game/config';
 import type { ClientNetMessage, RoomSettings } from '../src/net/protocol';
 import { CODE_ALPHABET, CODE_LENGTH, MAX_PLAYERS, MIN_PLAYERS, NAME_MAX } from '../src/net/protocol';
 
@@ -60,6 +61,10 @@ function cleanSettings(v: unknown): Partial<RoomSettings> | null {
     out.maxPlayers = Math.min(MAX_PLAYERS, Math.max(MIN_PLAYERS, v.maxPlayers));
   }
   if ('fillAI' in v) { if (typeof v.fillAI !== 'boolean') return null; out.fillAI = v.fillAI; }
+  if ('difficulty' in v) {
+    if (typeof v.difficulty !== 'string' || !Object.hasOwn(DIFFICULTY, v.difficulty)) return null;
+    out.difficulty = v.difficulty as Difficulty;
+  }
   return out;
 }
 
